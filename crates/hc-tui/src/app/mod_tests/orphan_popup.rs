@@ -90,7 +90,6 @@ async fn the_settings_section_saves_the_choice_and_moves_the_running_agent() {
     let path = dir.join("config.toml");
     std::fs::write(&path, "# mine\n[ui]\nsidebar_width = 30\n").unwrap();
     app.shell.local_config_path = path.clone();
-    // The agent's own tab has focus, so hiding it must move focus too.
     app.focused = Some("t5".into());
     app.refresh_projection();
 

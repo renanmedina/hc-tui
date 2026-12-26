@@ -13,7 +13,6 @@ pub(crate) enum SettingsSection {
     Sound,
     Toast,
     Integrations,
-    /// hc-tui's own section, last so the reference's keep their order.
     Agents,
 }
 
