@@ -1,6 +1,7 @@
 //! The terminal comparisons `ProjectCache` decides reuse with: whole-record
 //! equality, and equality of exactly the fields `structure::read` consumes.
 use crate::project::repository::repository_equal;
+use crate::structure::{ReadOptions, is_orphan_agent};
 use hc_proto::terminal::Terminal;
 
 pub(super) fn terms_equal(stored: &[Terminal], current: &[&Terminal]) -> bool {
@@ -13,28 +14,29 @@ pub(super) fn terms_equal(stored: &[Terminal], current: &[&Terminal]) -> bool {
 /// field are excluded — changing them reuses the `Space`s and rebuilds
 /// only the per-terminal snapshot that carries them.
 ///
-/// `parent` counts only when `compare_parent` is set, that is when
-/// `ReadOptions::nest_workers` is on: `structure::read` consumes it only
-/// then, so with the setting off a changed parent keeps the cached structure
-/// exactly as on a build without workers.
+/// `parent` counts only when an option that reads it is on, so with both off a
+/// changed parent keeps the cached structure exactly as on a build without
+/// workers. Under `ReadOptions::popup_orphans` so does whether the terminal is
+/// an orphan agent: a program becomes one with its first status report.
 pub(super) fn terms_structurally_equal(
     stored: &[Terminal],
     current: &[&Terminal],
-    compare_parent: bool,
+    opts: ReadOptions,
 ) -> bool {
     stored.len() == current.len()
         && stored
             .iter()
             .zip(current)
-            .all(|(a, b)| structurally_equal(a, b, compare_parent))
+            .all(|(a, b)| structurally_equal(a, b, opts))
 }
 
-fn structurally_equal(a: &Terminal, b: &Terminal, compare_parent: bool) -> bool {
+fn structurally_equal(a: &Terminal, b: &Terminal, opts: ReadOptions) -> bool {
     a.address == b.address
         && a.created_ms == b.created_ms
         && (a.state == "finished") == (b.state == "finished")
         && a.cwd == b.cwd
-        && (!compare_parent || a.parent == b.parent)
+        && (!(opts.nest_workers || opts.popup_orphans) || a.parent == b.parent)
+        && (!opts.popup_orphans || is_orphan_agent(a) == is_orphan_agent(b))
         && a.labels.get("herdr.space") == b.labels.get("herdr.space")
         && a.labels.get("herdr.tab") == b.labels.get("herdr.tab")
         && repository_equal(a.repository.as_ref(), b.repository.as_ref())

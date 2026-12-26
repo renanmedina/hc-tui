@@ -82,6 +82,10 @@ pub struct UiConfig {
     /// row nests under the parent's and opens the worker in a popup, and it
     /// is hidden once finished, as the herdr app does. Default: true.
     pub nest_worker_terminals: bool,
+    /// hc-tui's own key: give a live agent with no parent (`hc run
+    /// --no-parent`) and no placement of its own no tab either. Its row opens
+    /// it in the popup workers open in. Default: false.
+    pub open_no_parent_workers_as_popup: bool,
     /// Collapse nested worker descendants behind a summary row when grouped by space. Default: true.
     pub fold_worker_helpers: bool,
     /// Move all-Idle agent rows and subtrees into a collapsible trailing `idle` group. Default: false.
@@ -155,6 +159,7 @@ impl Default for UiConfig {
             agent_panel_sort: AgentPanelSortConfig::Priority,
             agent_panel_space_headers: true,
             nest_worker_terminals: true,
+            open_no_parent_workers_as_popup: false,
             fold_worker_helpers: true,
             fold_idle_agents: false,
             pinned_agents: true,

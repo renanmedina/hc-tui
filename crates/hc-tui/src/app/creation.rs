@@ -98,6 +98,7 @@ impl App {
     pub(super) fn read_options(&self) -> crate::structure::ReadOptions {
         crate::structure::ReadOptions {
             nest_workers: self.shell.nest_worker_terminals,
+            popup_orphans: self.shell.open_no_parent_workers_as_popup,
         }
     }
 
@@ -137,7 +138,7 @@ impl App {
             .collect::<Vec<_>>();
         let opts = self.read_options();
         let own_document = crate::project::layout_document(&self.view).unwrap_or_default();
-        if opts.nest_workers {
+        if opts.nest_workers || opts.popup_orphans {
             // A worker's place depends on which parents exist, so the re-read
             // must list exactly the terminals the projection listed.
             terms.retain(|term| crate::project::projected(term, &own_document.closed));

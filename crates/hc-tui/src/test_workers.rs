@@ -11,7 +11,19 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 #[rustfmt::skip]
-pub(crate) const NEST: ReadOptions = ReadOptions { nest_workers: true };
+pub(crate) const NEST: ReadOptions = ReadOptions { nest_workers: true, popup_orphans: false };
+
+#[rustfmt::skip]
+pub(crate) const POPUP: ReadOptions = ReadOptions { nest_workers: true, popup_orphans: true };
+
+/// A `working` agent with no parent, started as a program rather than by hand
+/// inside a shell.
+pub(crate) fn orphan(address: &str, created_ms: u64) -> Terminal {
+    let mut orphan = agent(address, "working");
+    orphan.argv = vec!["claude".into()];
+    orphan.created_ms = created_ms;
+    orphan
+}
 
 /// A worker of `parent`, in creation order `created_ms`, reporting `word`
 /// as program `app`, or with no reporter when `word` is `None`.

@@ -225,6 +225,22 @@ fn ui_popup_backdrop_and_shadow_default_on_and_parse_values() {
 }
 
 #[test]
+fn open_no_parent_workers_as_popup_parses_true_false_and_absent() {
+    for (text, expected) in [
+        ("[ui]\nopen_no_parent_workers_as_popup = true\n", true),
+        ("[ui]\nopen_no_parent_workers_as_popup = false\n", false),
+        ("[ui]\n", false),
+    ] {
+        let loaded = load_text(text);
+        assert_eq!(
+            loaded.config.ui.open_no_parent_workers_as_popup, expected,
+            "{text}"
+        );
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    }
+}
+
+#[test]
 fn ui_fold_options_and_keys_default_and_parse_cleanly() {
     let def = load_text("");
     assert!(def.config.ui.fold_worker_helpers);

@@ -1008,6 +1008,9 @@ Everything else on the compared surfaces still diffs normally.
   - The popup says `blocked` where the app's peek says `needs you`, and
     shows the mapped status: a raw `done` reads `idle` here, where the
     app's peek shows `finished`, and a raw `error` reads `error` in both.
+- **Agents with no parent in a popup.** Not in either reference: `[ui]
+  open_no_parent_workers_as_popup`, off by default, opens them as workers
+  with no tab open ([sidebar](sidebar.md)).
 - **Persistent float default for a shell popup.** Deliberate: an hc-tui
   `[[keys.command]]` with `type = "popup"` whose command is a bare
   interactive shell is the tab's persistent float unless the entry says

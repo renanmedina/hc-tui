@@ -41,6 +41,7 @@ impl App {
             None,
             crate::structure::ReadOptions {
                 nest_workers: shell.nest_worker_terminals,
+                popup_orphans: shell.open_no_parent_workers_as_popup,
             },
         );
         // Saved per-endpoint chrome choices win over config; each

@@ -88,11 +88,18 @@ pub(super) fn worker_agents(
         let Some(term) = term_by_id.get(hidden.address.as_str()).copied() else {
             continue;
         };
+        // An agent with no parent reports to the person, so its finished
+        // words read as any tab's agent's do.
+        let status_from_word = if term.parent.is_some() {
+            hidden_status_from_word
+        } else {
+            agent_status_from_word
+        };
         agents.push(agent_row(
             term,
             workspace_id,
             tab_id,
-            agent_record(term, hidden_status_from_word),
+            agent_record(term, status_from_word),
             false,
             true,
         ));

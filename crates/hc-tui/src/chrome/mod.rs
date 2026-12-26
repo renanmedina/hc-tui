@@ -134,6 +134,8 @@ pub struct ClientShellConfig {
     /// `ui.nest_worker_terminals` — no tab for a worker; a nested row opens it
     /// in a popup.
     pub nest_worker_terminals: bool,
+    /// `ui.open_no_parent_workers_as_popup` — the same for a parentless agent.
+    pub open_no_parent_workers_as_popup: bool,
     pub fold_worker_helpers: bool,
     pub fold_idle_agents: bool,
     pub pinned_agents: bool,
@@ -259,6 +261,7 @@ impl ClientShellConfig {
             agent_panel_sort: ui.agent_panel_sort,
             agent_panel_space_headers: ui.agent_panel_space_headers,
             nest_worker_terminals: ui.nest_worker_terminals,
+            open_no_parent_workers_as_popup: ui.open_no_parent_workers_as_popup,
             fold_worker_helpers: ui.fold_worker_helpers,
             fold_idle_agents: ui.fold_idle_agents,
             pinned_agents: ui.pinned_agents,

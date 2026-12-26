@@ -76,10 +76,16 @@ impl App {
                         endpoint.endpoint_id.clone(),
                         agent.workspace_id.clone(),
                         agent.tab_id.clone(),
-                        snapshot
-                            .focused_tab_id
-                            .as_deref()
-                            .is_some_and(|tab| tab == agent.tab_id),
+                        // A popup agent is watched in its popup, not in
+                        // the tab its row names.
+                        if agent.worker_popup {
+                            self.worker_popup_terminal() == Some(agent.pane_id.as_str())
+                        } else {
+                            snapshot
+                                .focused_tab_id
+                                .as_deref()
+                                .is_some_and(|tab| tab == agent.tab_id)
+                        },
                     ),
                 );
             }

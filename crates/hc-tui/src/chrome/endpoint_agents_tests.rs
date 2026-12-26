@@ -174,7 +174,7 @@ fn workers_nest_under_their_own_machines_parent_and_never_across_machines() {
         // Its parent lives on another machine: flat, in a space of its own.
         worker("host-a/t9", "t1", 2),];
     let machines = vec![machine("host-a", "connected")];
-    let nest = crate::structure::ReadOptions { nest_workers: true };
+    let nest = crate::test_workers::NEST;
     let endpoints = crate::project::project_with_options(&view(terms, machines), Some("t1"), nest).endpoints;
     let mut shell = shell(AgentPanelSortConfig::Spaces, true);
     shell.nest_worker_terminals = true;
@@ -233,7 +233,7 @@ fn agent_entry_index_handles_folded_and_expanded_worker_helpers_across_endpoints
     let endpoints = crate::project::project_with_options(
         &view(terms, vec![machine("host-a", "connected")]),
         Some("t1"),
-        crate::structure::ReadOptions { nest_workers: true },
+        crate::test_workers::NEST,
     )
     .endpoints;
     let mut cfg = shell(AgentPanelSortConfig::Spaces, true);
@@ -325,7 +325,7 @@ fn agent_entry_index_handles_folded_and_expanded_idle_group() {
     let endpoints = crate::project::project_with_options(
         &view(terms, vec![machine("host-a", "connected")]),
         Some("t1"),
-        crate::structure::ReadOptions { nest_workers: true },
+        crate::test_workers::NEST,
     )
     .endpoints;
     let mut cfg = shell(AgentPanelSortConfig::Spaces, true);

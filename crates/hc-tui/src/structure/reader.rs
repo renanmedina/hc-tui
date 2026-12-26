@@ -188,6 +188,9 @@ pub fn read_with(
             t.address.as_str(),
         )
     });
+    if opts.popup_orphans {
+        rest = workers::orphans_last(rest);
+    }
     let mut positions = spaces
         .iter()
         .enumerate()
@@ -201,6 +204,9 @@ pub fn read_with(
     let mut pending = BTreeMap::<(usize, String), Vec<String>>::new();
     for terminal in rest {
         if opts.nest_workers && workers::hide_worker(terminal, &mut spaces, &mut placed) {
+            continue;
+        }
+        if opts.popup_orphans && workers::hide_orphan(terminal, &mut spaces, &mut placed) {
             continue;
         }
         let (key, label) = crate::project::space_of(terminal);

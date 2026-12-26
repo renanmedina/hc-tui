@@ -11,6 +11,7 @@ pub(crate) use reader::is_opaque_id;
 pub use reader::read;
 pub use reader::read_with;
 pub use tree::Tree;
+pub(crate) use workers::is_orphan_agent;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -35,7 +36,8 @@ pub struct Space {
 pub struct HiddenWorker {
     pub address: String,
     /// The address of the terminal it was started from, which is placed in
-    /// the same space (or is itself a hidden worker of it).
+    /// the same space (or is itself a hidden worker of it). For an agent with
+    /// no parent, the terminal its row follows, which did not start it.
     pub parent: String,
 }
 
@@ -55,6 +57,10 @@ pub struct ReadOptions {
     /// placement of its own, out of every tab: its agent row nests under its
     /// parent's, it opens in a popup, and it is hidden once finished.
     pub nest_workers: bool,
+    /// Keep a live agent with no parent, and no placement of its own, out of
+    /// every tab too: its row follows a placed terminal's and opens it in a
+    /// popup. With no placed terminal on its machine it keeps its tab.
+    pub popup_orphans: bool,
 }
 
 /// Only overrides belong here: inventory and herdr-app remain authoritative

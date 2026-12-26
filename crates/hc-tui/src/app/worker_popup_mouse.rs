@@ -54,10 +54,11 @@ impl App {
                 .is_some_and(|rect| contains(rect, point))
     }
 
-    /// With `nest_worker_terminals` on, whether a press lands on an agent row
+    /// With a setting that opens rows in a popup on, whether a press lands on an agent row
     /// or space header, which then acts on it through an open popup or peek.
     pub(super) fn press_goes_through(&self, mouse: &MouseInput) -> bool {
-        self.shell.nest_worker_terminals && self.agent_row_at((mouse.col, mouse.row))
+        (self.shell.nest_worker_terminals || self.shell.open_no_parent_workers_as_popup)
+            && self.agent_row_at((mouse.col, mouse.row))
     }
 
     /// A press while a popup is open, as far as workers go: a click through
@@ -71,7 +72,7 @@ impl App {
         self.worker_popup_press(mouse)
     }
 
-    /// With `nest_worker_terminals` on, a left press outside the open popup
+    /// With such a setting on, a left press outside the open popup
     /// that lands on an agent row or space header dismisses the popup and
     /// returns `true` so the row handles the same press: a float parks, a
     /// command popup closes, a worker popup detaches. Any other outside

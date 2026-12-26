@@ -8,7 +8,7 @@ use crate::sidebar::fixture::{agent, term, view};
 use hc_proto::terminal::Terminal;
 
 #[rustfmt::skip]
-const NEST: ReadOptions = ReadOptions { nest_workers: true };
+const NEST: ReadOptions = ReadOptions { nest_workers: true, popup_orphans: false };
 
 #[test]
 fn a_change_of_read_options_is_never_an_unchanged_publish() {
@@ -99,7 +99,7 @@ fn parent_linked_view(linked: bool) -> View {
 #[test]
 fn with_the_setting_off_parent_links_leave_the_projection_unchanged() {
     let off = ReadOptions {
-        nest_workers: false, };
+        nest_workers: false, popup_orphans: false, };
     let unlinked = parent_linked_view(false);
     let linked = parent_linked_view(true);
     let reference = crate::project::project_with_options(&unlinked, Some("t3"), off);
@@ -108,4 +108,27 @@ fn with_the_setting_off_parent_links_leave_the_projection_unchanged() {
     cache.project_with(&unlinked, Some("t3"), off);
     assert_same_projection(&cache.project_with(&linked, Some("t3"), off), &reference);
     assert_ne!(crate::project::project_with_options(&linked, Some("t3"), NEST).snapshot, reference.snapshot);
+}
+
+#[test]
+fn a_first_status_report_re_reads_the_structure_only_for_popup_orphans() {
+    use crate::test_workers::{POPUP, orphan};
+    let mut silent = orphan("t5", 1);
+    silent.status = None;
+    let before = view(vec![term("t3"), silent], vec![]);
+    let after = view(vec![term("t3"), orphan("t5", 1)], vec![]);
+    for (opts, reread) in [(NEST, false), (POPUP, true)] {
+        let mut cache = ProjectCache::default();
+        cache.project_with(&before, Some("t3"), opts);
+        let spaces = Arc::clone(&cache.endpoints[&None].spaces);
+        let cached = cache.project_with(&after, Some("t3"), opts);
+        assert_eq!(
+            !Arc::ptr_eq(&spaces, &cache.endpoints[&None].spaces),
+            reread
+        );
+        assert_same_projection(
+            &cached,
+            &crate::project::project_with_options(&after, Some("t3"), opts),
+        );
+    }
 }
