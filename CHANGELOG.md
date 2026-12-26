@@ -8,7 +8,7 @@ All notable changes to hc-tui are documented here. The format follows
 
 ### Added
 
-- `[ui] open_no_parent_workers_as_popup` (default `false`): an agent with no parent (`hc run --no-parent`) and no placement of its own gets no tab. Its row opens it in the popup that workers open in. An interactive shell keeps its tab, and an agent keeps its own when its machine has no other tab.
+- `[ui] open_no_parent_workers_as_popup` (default `false`): an agent with no parent (`hc run --no-parent`) and no placement of its own gets no tab. Its row opens it in the popup that workers open in. An interactive shell keeps its tab, and an agent keeps its own when its machine has no other tab. The new `agents` section of Settings (`Ctrl+B s`) switches it live and saves it.
 
 ## 0.1.55 — 2026-12-23
 

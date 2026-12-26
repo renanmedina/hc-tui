@@ -185,7 +185,8 @@ back to its folder space instead.
 
 With `[ui] open_no_parent_workers_as_popup = true` (off by default), an agent
 with no parent, as `hc run --no-parent` starts one, opens in the same popup
-instead of a tab:
+instead of a tab. The `agents` section of Settings (`Ctrl+B s`) switches it
+live and saves it:
 
 - It applies to a live terminal that reports a status and has neither a parent
   nor a `herdr.space` label. The core does not record `--no-parent`, so an
