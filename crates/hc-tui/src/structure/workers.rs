@@ -55,11 +55,6 @@ pub(super) fn hide_worker(terminal: &Terminal, spaces: &mut [Space], placed: &mu
     true
 }
 
-/// Whether `terminal` is an agent nobody started: a live reporter with no
-/// parent and no `herdr.space` label. The core does not record that
-/// `--no-parent` was given, so an agent started outside any terminal counts
-/// too. An interactive shell never does: an agent run by hand inside it must
-/// not take the shell's tab away.
 pub(crate) fn is_orphan_agent(terminal: &Terminal) -> bool {
     terminal.parent.is_none()
         && !terminal.labels.contains_key("herdr.space")
@@ -67,7 +62,6 @@ pub(crate) fn is_orphan_agent(terminal: &Terminal) -> bool {
         && !is_interactive_shell(&terminal.argv)
 }
 
-/// A known shell with nothing to run: no arguments but login/interactive flags.
 fn is_interactive_shell(argv: &[String]) -> bool {
     let Some((program, args)) = argv.split_first() else {
         return false;
@@ -84,9 +78,6 @@ fn is_interactive_shell(argv: &[String]) -> bool {
     })
 }
 
-/// Move the orphan agents of `rest`, and every terminal started below one,
-/// behind the others, keeping the order within each part: a tab an orphan's
-/// row can follow then exists whichever was created first.
 pub(super) fn orphans_last(rest: Vec<&Terminal>) -> Vec<&Terminal> {
     let mut below = BTreeSet::new();
     let (last, mut first): (Vec<_>, Vec<_>) = rest.into_iter().partition(|terminal| {
@@ -104,10 +95,6 @@ pub(super) fn orphans_last(rest: Vec<&Terminal>) -> Vec<&Terminal> {
     first
 }
 
-/// Record an orphan agent on a space that has a tab, behind that tab's first
-/// terminal: a space of the agent's own folder if there is one, else the
-/// machine's first space. Returns `false` for any other terminal, and when no
-/// tab exists, so the agent keeps a tab and stays reachable.
 pub(super) fn hide_orphan(terminal: &Terminal, spaces: &mut [Space], placed: &mut Placed) -> bool {
     if !is_orphan_agent(terminal) {
         return false;

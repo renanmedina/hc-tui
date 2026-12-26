@@ -1,5 +1,3 @@
-//! `ReadOptions::popup_orphans` in the structure read: which terminals count
-//! as agents with no parent, and which tab their rows follow.
 use super::super::{ReadOptions, Space, read_with};
 use super::is_orphan_agent;
 use crate::sidebar::fixture::{agent, term};

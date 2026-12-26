@@ -1,12 +1,9 @@
-//! `ui.open_no_parent_workers_as_popup`: an agent with no parent has a row
-//! and no tab, opens in the worker popup, and still reports to the person.
 use super::m4s2::{notification_count, visible_title};
 use super::worker_fixture::{click_agent, draw, edit_inventory, opened, row_app, spaced};
 use super::*;
 use crate::chrome::status::AgentStatus;
 use crate::test_workers::orphan;
 
-/// `t3` in space `S`, focused, and the parentless agent `t5`.
 fn app(on: bool) -> App {
     let mut app = row_app(vec![spaced("t3", "S", 0), orphan("t5", 1)], vec![]);
     app.shell.open_no_parent_workers_as_popup = on;
