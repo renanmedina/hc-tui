@@ -13,6 +13,8 @@ pub(crate) enum SettingsSection {
     Sound,
     Toast,
     Integrations,
+    /// hc-tui's own section, last so the reference's keep their order.
+    Agents,
 }
 
 impl SettingsSection {
@@ -22,6 +24,7 @@ impl SettingsSection {
         Self::Sound,
         Self::Toast,
         Self::Integrations,
+        Self::Agents,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -31,6 +34,7 @@ impl SettingsSection {
             Self::Sound => "sound",
             Self::Toast => "toasts",
             Self::Integrations => "integrations",
+            Self::Agents => "agents",
         }
     }
 }

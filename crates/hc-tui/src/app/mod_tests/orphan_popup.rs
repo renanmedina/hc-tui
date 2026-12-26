@@ -1,9 +1,11 @@
 //! `ui.open_no_parent_workers_as_popup`: an agent with no parent has a row
 //! and no tab, opens in the worker popup, and still reports to the person.
 use super::m4s2::{notification_count, visible_title};
-use super::worker_fixture::{click_agent, draw, edit_inventory, opened, row_app, spaced};
+use super::worker_fixture::{click_agent, draw, edit_inventory, opened, press, row_app, spaced};
 use super::*;
+use crate::chrome::settings::SettingsSection;
 use crate::chrome::status::AgentStatus;
+use crate::test_support::TestDir;
 use crate::test_workers::orphan;
 
 /// `t3` in space `S`, focused, and the parentless agent `t5`.
@@ -82,4 +84,42 @@ async fn it_alerts_while_its_popup_is_closed_and_shows_done() {
     open.open_worker_popup("t5".into());
     say(&mut open, "done", 1);
     assert_eq!(notification_count(&open), 0);
+}
+
+#[tokio::test]
+async fn the_settings_section_saves_the_choice_and_moves_the_running_agent() {
+    let mut app = app(false);
+    let dir = TestDir::new("hctui-settings-agents");
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "# mine\n[ui]\nsidebar_width = 30\n").unwrap();
+    app.shell.local_config_path = path.clone();
+    // The agent's own tab has focus, so hiding it must move focus too.
+    app.focused = Some("t5".into());
+    app.refresh_projection();
+
+    app.open_settings_overlay();
+    app.select_settings_section(SettingsSection::Agents);
+    assert_eq!(app.settings.as_ref().unwrap().selected, 0);
+    let screen = screen_lines(&draw_to(&mut app, 120, 40)).join("\n");
+    assert!(screen.contains("agents with no parent"), "{screen}");
+
+    let choice = |app: &App, index| {
+        let choices = &app.settings_hits.choices;
+        choices.iter().find(|(_, at)| *at == index).unwrap().0
+    };
+    let popup = choice(&app, 1);
+    press(&mut app, popup);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("open_no_parent_workers_as_popup = true"));
+    assert!(saved.contains("# mine") && saved.contains("sidebar_width = 30"));
+    assert!(app.shell.open_no_parent_workers_as_popup);
+    assert!(!is_pane(&app, "t5"));
+    assert_eq!(app.focused.as_deref(), Some("t3"));
+
+    let tab = choice(&app, 0);
+    press(&mut app, tab);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("open_no_parent_workers_as_popup = false"));
+    assert_eq!(saved.matches("open_no_parent_workers_as_popup").count(), 1);
+    assert!(is_pane(&app, "t5"));
 }
