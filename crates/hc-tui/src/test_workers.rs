@@ -16,8 +16,6 @@ pub(crate) const NEST: ReadOptions = ReadOptions { nest_workers: true, popup_orp
 #[rustfmt::skip]
 pub(crate) const POPUP: ReadOptions = ReadOptions { nest_workers: true, popup_orphans: true };
 
-/// A `working` agent with no parent, started as a program rather than by hand
-/// inside a shell.
 pub(crate) fn orphan(address: &str, created_ms: u64) -> Terminal {
     let mut orphan = agent(address, "working");
     orphan.argv = vec!["claude".into()];

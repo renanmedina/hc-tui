@@ -189,9 +189,6 @@ impl App {
         self.ensure_default_workspace();
     }
 
-    /// Move focus off an agent with no parent that
-    /// `open_no_parent_workers_as_popup` hides, to the terminal its row
-    /// follows: a pane of the tab the row names.
     fn focus_orphan_anchor(&mut self) {
         if !self.shell.open_no_parent_workers_as_popup {
             return;

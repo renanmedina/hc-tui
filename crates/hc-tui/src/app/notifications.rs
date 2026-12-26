@@ -311,7 +311,6 @@ impl App {
         else {
             return false;
         };
-        // A popup agent is watched in its popup, not in the tab its row names.
         if let Some(pane_id) = event.pane_id.as_deref()
             && self.worker_popup_agent(pane_id)
         {

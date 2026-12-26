@@ -57,9 +57,6 @@ pub struct ReadOptions {
     /// placement of its own, out of every tab: its agent row nests under its
     /// parent's, it opens in a popup, and it is hidden once finished.
     pub nest_workers: bool,
-    /// Keep a live agent with no parent, and no placement of its own, out of
-    /// every tab too: its row follows a placed terminal's and opens it in a
-    /// popup. With no placed terminal on its machine it keeps its tab.
     pub popup_orphans: bool,
 }
 
