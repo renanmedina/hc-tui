@@ -28,7 +28,7 @@ impl App {
         }
         let online =
             matches!(self.view.link, Link::Online) && matches!(self.view.rpc, Link::Online);
-        let creating = self.pending_actions > 0 || self.sizing.awaits_creation();
+        let creating = self.pending_layout_actions() > 0 || self.sizing.awaits_creation();
         if !online || creating || self.operations.is_none() {
             return;
         }

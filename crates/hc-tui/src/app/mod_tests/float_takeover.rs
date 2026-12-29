@@ -41,6 +41,9 @@ fn float_term(
 fn pending(app: &mut App) {
     app.open_attach = Arc::new(|_| Box::pin(std::future::pending()));
     app.pane = pane::Pane::new(app.pane_tx.clone(), app.open_attach.clone());
+    if app.operations.is_none() {
+        app.set_operations(Arc::new(|| Box::pin(std::future::pending())));
+    }
 }
 
 /// Inventory publish carrying every live record, then reconcile.
@@ -58,8 +61,12 @@ fn spawn_shown(app: &mut App, terminal: &str, created_ms: u64) -> FloatKey {
         command: "alt+f".into(),
     };
     app.run_custom_command(&command_labeled("alt+f"));
-    assert!(app.popup_pending.is_some(), "the float run is armed");
-    app.on_popup_spawned(terminal.into(), created_ms);
+    let id = app
+        .popup_pending
+        .as_ref()
+        .expect("the float run is armed")
+        .action_id;
+    app.on_popup_spawned(id, terminal.into(), created_ms);
     assert!(app.popup.is_some(), "the float shows");
     key
 }
@@ -276,7 +283,8 @@ async fn an_intercepted_chords_release_never_reaches_the_float() {
     let key_a = spawn_shown(&mut app, "t9", 9);
     // A second persistent float replaces the first: t9 parks hidden.
     app.run_custom_command(&command_labeled("alt+x"));
-    app.on_popup_spawned("t8".into(), 8);
+    let id = app.popup_pending.as_ref().unwrap().action_id;
+    app.on_popup_spawned(id, "t8".into(), 8);
     assert_eq!(app.popup.as_ref().unwrap().terminal, "t8");
     let mut terms = tab_terms();
     terms.push(float_term("t9", &key_a.owner, "alt+f", 9));

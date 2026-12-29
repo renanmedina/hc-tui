@@ -40,10 +40,15 @@ impl Pane {
             .take()
             .is_some_and(|warm| warm.incarnation != incarnation);
         if warm_mismatch {
+            // Discard queued semantic keys/pastes bound to the old incarnation
+            // before opening the cold recovery attach so replacement processes
+            // never receive input intended for their predecessor.
+            self.discard_pending_incarnation();
             self.wire_lost();
             self.vt = None;
             self.render_cache = None;
             self.initial = None;
+            task.abort();
             drop(attach);
             self.spawn(
                 spec,

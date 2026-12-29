@@ -172,14 +172,16 @@ impl App {
                 rows: geometry.terminal_rows,
             });
         }
-        self.popup_pending = Some(super::popup::PopupPending {
-            width: command.width,
-            height: command.height,
-            persistent: true,
-            owner: key.owner,
-            command: key.command,
-        });
-        self.submit_action(Action::RunPopup { params });
+        if let Some(action_id) = self.try_submit_action(Action::RunPopup { params }) {
+            self.popup_pending = Some(super::popup::PopupPending {
+                action_id,
+                width: command.width,
+                height: command.height,
+                persistent: true,
+                owner: key.owner,
+                command: key.command,
+            });
+        }
     }
 
     /// Replace whatever is shown: a persistent float demotes (it was

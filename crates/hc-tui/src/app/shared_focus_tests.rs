@@ -454,7 +454,7 @@ async fn single_client_owned_tab_resizes_after_switch_while_foreign_offtab_chang
 
     // Local creation claims `t1` immediately and records ownership.
     app.sizing.record_written(
-        1,
+        crate::operations::ActionId(1),
         "id-host-a".into(),
         LocalLayoutEffect {
             focus: Some("t1".into()),
@@ -626,20 +626,26 @@ async fn pending_local_creation_claims_when_inventory_arrives_unless_superseded(
     let _ = serve_until(&mut requests, &app, "t1", false).await;
 
     // Submit local creation for `t3` before it enters inventory.
-    app.sizing.record_submit(1);
-    app.on_operation(Some(Ok(Outcome::Written(Box::new(Written {
+    app.register_test_action(crate::operations::ActionId(1), "id-host-a", true);
+    app.sizing.record_submit(crate::operations::ActionId(1));
+    app.on_operation(Some(crate::operations::Completion {
+        id: crate::operations::ActionId(1),
         core: "id-host-a".into(),
-        document: crate::structure::Document::decode(json!({"schema": 1, "focus": "t3"})).unwrap(),
-        version: 2,
-        created: Some("t3".into()),
-        local_effect: LocalLayoutEffect {
-            focus: Some("t3".into()),
-            claim_focus: true,
-            geometry_changed: true,
-            ..Default::default()
-        },
-        herdr_app_warning: None,
-    })))));
+        result: Ok(Outcome::Written(Box::new(Written {
+            core: "id-host-a".into(),
+            document: crate::structure::Document::decode(json!({"schema": 1, "focus": "t3"}))
+                .unwrap(),
+            version: 2,
+            created: Some("t3".into()),
+            local_effect: LocalLayoutEffect {
+                focus: Some("t3".into()),
+                claim_focus: true,
+                geometry_changed: true,
+                ..Default::default()
+            },
+            herdr_app_warning: None,
+        }))),
+    }));
     assert_eq!(app.focused.as_deref(), Some("t1"));
 
     // Inventory arrives with `t3`: local creation focuses and claims `t3`.
@@ -660,7 +666,7 @@ async fn pending_local_creation_claims_when_inventory_arrives_unless_superseded(
     );
 
     // A second creation superseded by a newer local switch must not steal focus.
-    app.sizing.record_submit(2);
+    app.sizing.record_submit(crate::operations::ActionId(2));
     app.sizing.authorize_local_focus();
     app.focused = Some("t2".into());
     app.refresh_projection();
@@ -668,7 +674,7 @@ async fn pending_local_creation_claims_when_inventory_arrives_unless_superseded(
     let _ = serve_until(&mut requests, &app, "t2", false).await;
 
     app.sizing.record_written(
-        2,
+        crate::operations::ActionId(2),
         "id-host-a".into(),
         LocalLayoutEffect {
             focus: Some("t4".into()),
@@ -699,7 +705,7 @@ async fn owned_pane_alt_screen_scrollbar_toggle_resizes_without_banner_while_uno
 
     // Claim `t1` locally and settle at primary-screen width (with 1-col scrollbar gutter).
     app.sizing.record_written(
-        1,
+        crate::operations::ActionId(1),
         "id-host-a".into(),
         LocalLayoutEffect {
             focus: Some("t1".into()),
@@ -830,7 +836,7 @@ async fn closing_locally_owned_split_via_shell_exit_expands_owned_sibling_withou
 
     // Locally create `t1`, then split locally to add `t2` so both are owned.
     app.sizing.record_written(
-        1,
+        crate::operations::ActionId(1),
         "id-host-a".into(),
         LocalLayoutEffect {
             focus: Some("t1".into()),
@@ -891,7 +897,7 @@ async fn closing_locally_owned_split_via_shell_exit_expands_owned_sibling_withou
     );
     set_layout_doc(&mut app, 2, split_doc);
     app.sizing.record_written(
-        2,
+        crate::operations::ActionId(2),
         "id-host-a".into(),
         LocalLayoutEffect {
             focus: Some("t2".into()),

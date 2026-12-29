@@ -58,6 +58,9 @@ fn network_line(subcommand: &str) -> String {
 
 /// A login terminal, from the request until it closes.
 pub(super) struct Login {
+    /// Explicit action id of the `RunPopup` request that spawns this login
+    /// terminal, so an unrelated action error never clears it.
+    pub(super) action_id: Option<crate::operations::ActionId>,
     /// `None` until `terminal.run` replies.
     terminal: Option<String>,
 }
@@ -262,20 +265,41 @@ impl App {
             zoom: true,
         };
         // Set first: it sizes the terminal the command asks for.
-        self.machine_login = Some(Login { terminal: None });
-        let before = self.pending_actions;
+        let prev_popup_id = self.popup_pending.as_ref().map(|p| p.action_id);
+        self.machine_login = Some(Login {
+            action_id: None,
+            terminal: None,
+        });
         self.run_custom_command(&command);
-        // Without a submitted request (a float run in flight, a link down)
-        // no terminal will ever come for this login.
-        if self.pending_actions == before {
+        // Without a submitted RunPopup (a float run in flight, a link down,
+        // or a full queue) no terminal will ever come for this login.
+        let new_id = self
+            .popup_pending
+            .as_ref()
+            .filter(|pending| !pending.persistent)
+            .map(|pending| pending.action_id)
+            .filter(|&id| Some(id) != prev_popup_id);
+        if let Some(action_id) = new_id {
+            if let Some(login) = self.machine_login.as_mut() {
+                login.action_id = Some(action_id);
+            }
+        } else {
             self.machine_login = None;
         }
     }
 
-    /// A one-shot popup terminal was created: while a login waits for its
-    /// terminal this is it, since a pending popup holds all input.
-    pub(super) fn machine_login_started(&mut self, terminal: &str) {
-        if let Some(login) = self.machine_login.as_mut() {
+    /// A one-shot popup terminal was created: bind it to the login when its
+    /// action id matches.
+    pub(super) fn machine_login_started(
+        &mut self,
+        action_id: crate::operations::ActionId,
+        terminal: &str,
+    ) {
+        if let Some(login) = self
+            .machine_login
+            .as_mut()
+            .filter(|login| login.action_id == Some(action_id))
+        {
             login.terminal.get_or_insert_with(|| terminal.to_owned());
         }
     }

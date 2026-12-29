@@ -196,8 +196,17 @@ async fn a_changed_incarnation_withdraws_the_warm_promise() {
     terminal["created_ms"] = json!(1700000000001u64);
     core.serve_attach(testcore::attach_result(CH, terminal, true))
         .await;
-    // The reply proves a restarted terminal: the pane reopens cold.
+    // The reply proves a restarted terminal: the pane reopens cold and aborts
+    // the mismatched reader task so the old attach drops and closes promptly.
     let (mut core2, params2) = next_attach(&mut pane, &mut prx, &mut pacc).await;
+    let closed = timeout(T, core.try_read_frame()).await.unwrap();
+    assert!(
+        closed.is_none()
+            || closed
+                .as_ref()
+                .is_some_and(|f| f.kind == hc_proto::frame::Kind::Close),
+        "warm_mismatch must abort the old reader task and close its attach, got {closed:?}"
+    );
     assert_eq!(params2.history, DEFAULT_ATTACH_HISTORY_LINES);
     core2
         .serve_attach(testcore::attach_result(

@@ -286,7 +286,7 @@ impl App {
         } else if contains(self.settings_hits.primary, point) {
             self.apply_settings_choice();
         } else if contains(self.settings_hits.cancel, point)
-            || !contains(self.settings_hits.popup, point)
+            || (!self.settings_hits.popup.is_empty() && !contains(self.settings_hits.popup, point))
         {
             let installing = matches!(
                 self.settings,

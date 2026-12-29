@@ -189,7 +189,7 @@ async fn a_stopped_action_worker_releases_a_worktree_step_in_flight() {
     app.worktree = Some(create_overlay(true));
     app.worktree_pending = Some(super::super::worktree::WorktreeStep {
         kind: super::super::worktree::WorktreePending::Add,
-        seq: 1,
+        id: crate::operations::ActionId(1),
     });
     app.on_operation(None);
     assert!(app.worktree_pending.is_none());

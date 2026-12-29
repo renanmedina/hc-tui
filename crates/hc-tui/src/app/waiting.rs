@@ -177,19 +177,22 @@ fn spawn_waiting_worker(
 }
 
 impl App {
-    /// `set_operations` also starts the probe worker; a restart aborts
-    /// the previous task first.
+    /// `set_operations` starts (or restarts) the probe worker; a restart
+    /// aborts the previous task and installs a fresh request channel.
     pub(super) fn start_waiting_worker(&mut self, open: OpenRpc) {
-        if let Some(requests) = self.waiting_req_rx.take() {
-            if let Some(task) = self.waiting_task.take() {
-                task.abort();
-            }
-            self.waiting_task = Some(spawn_waiting_worker(
-                open,
-                requests,
-                self.waiting_res_tx.clone(),
-            ));
+        if let Some(task) = self.waiting_task.take() {
+            task.abort();
         }
+        let requests = self.waiting_req_rx.take().unwrap_or_else(|| {
+            let (tx, rx) = mpsc::channel(8);
+            self.waiting_tx = tx;
+            rx
+        });
+        self.waiting_task = Some(spawn_waiting_worker(
+            open,
+            requests,
+            self.waiting_res_tx.clone(),
+        ));
     }
 
     /// Prune verdicts the terminal outgrew, queue the due probes and
@@ -253,11 +256,20 @@ impl App {
             }
         }
         let cycle = Cycle { plans, eligible };
-        if !cycle.plans.is_empty() && self.waiting_tx.try_send(cycle.clone()).is_err() {
-            // A full queue means a cycle is still in flight; retry
-            // soon instead of parking on the cadence.
-            self.waiting_due = Some(now + RETRY);
-            return;
+        if !cycle.plans.is_empty() {
+            match self.waiting_tx.try_send(cycle.clone()) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    // A full queue means a cycle is still in flight; retry
+                    // soon instead of parking on the cadence.
+                    self.waiting_due = Some(now + RETRY);
+                    return;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    self.waiting_due = None;
+                    return;
+                }
+            }
         }
         for plan in cycle.plans {
             // The cycle is queued; stamp `probed_at` so the cadence

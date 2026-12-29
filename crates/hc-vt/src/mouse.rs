@@ -70,8 +70,8 @@ impl Vt {
         let (cw, ch) = if pixels { self.cell_px() } else { (1, 1) };
         let size = ffi::MouseSize {
             size: std::mem::size_of::<ffi::MouseSize>(),
-            screen_width: u32::from(cols) * cw,
-            screen_height: u32::from(rows) * ch,
+            screen_width: u32::from(cols).saturating_mul(cw),
+            screen_height: u32::from(rows).saturating_mul(ch),
             cell_width: cw,
             cell_height: ch,
             padding_top: 0,
@@ -85,8 +85,8 @@ impl Vt {
                     return Ok(Vec::new());
                 }
                 (
-                    u32::from(column) * cw + cw / 2,
-                    u32::from(row) * ch + ch / 2,
+                    u32::from(column).saturating_mul(cw).saturating_add(cw / 2),
+                    u32::from(row).saturating_mul(ch).saturating_add(ch / 2),
                 )
             }
             MousePosition::Pixels { x, y } => (x, y),
@@ -140,4 +140,31 @@ impl Vt {
 
 fn check(rc: i32) -> Result<(), Error> {
     (rc == ffi::SUCCESS).then_some(()).ok_or(Error::Ghostty(rc))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MAX_CELL_PX;
+
+    #[test]
+    fn huge_cell_px_is_clamped_and_pixel_mouse_never_overflows() {
+        let mut vt = Vt::new(80, 24, 0);
+        vt.set_cell_px(u32::MAX, u32::MAX);
+        assert_eq!(vt.cell_px(), (MAX_CELL_PX, MAX_CELL_PX));
+
+        vt.feed(b"\x1b[?1000h\x1b[?1016h");
+        let encoded = vt
+            .mouse(MouseInput {
+                action: MouseAction::Press,
+                button: Some(MouseButton::Left),
+                mods: Mods::NONE,
+                position: MousePosition::Cell {
+                    column: 79,
+                    row: 23,
+                },
+            })
+            .unwrap();
+        assert!(!encoded.is_empty());
+    }
 }

@@ -100,7 +100,7 @@ impl App {
                     }
                 } else if contains(self.help_hits.cancel) {
                     self.help_back();
-                } else if !contains(self.help_hits.area) {
+                } else if !self.help_hits.area.is_empty() && !contains(self.help_hits.area) {
                     self.help = false;
                 }
             }

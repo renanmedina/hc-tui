@@ -177,7 +177,8 @@ pub async fn run(endpoint: &Endpoint, env: &Env) -> Result<Option<PathBuf>, Stri
     let rpc = shared_rpc(endpoint, &ssh, Arc::clone(&rpc_stats));
     let sub =
         hc_proto::watch::subscription_opener(endpoint, ssh.as_deref(), Arc::clone(&sub_stats));
-    let watcher = Watcher::with_openers(rpc.clone(), sub, params);
+    let watcher =
+        Watcher::with_openers_and_pin(rpc.clone(), sub, params, endpoint.core_pin().cloned());
     let caller = self_caller(env, endpoint);
     let attach_conn = shared_attach(endpoint, &ssh);
     let attach_for_diag = attach_conn.clone();
@@ -275,6 +276,7 @@ pub async fn run(endpoint: &Endpoint, env: &Env) -> Result<Option<PathBuf>, Stri
     drop(app);
     drop(terminal);
     drop(guard);
+    crate::app::file_preview_player::shutdown_host_audio_worker();
     result.map_err(|e| e.to_string())?;
     if let Some(error) = app_failure {
         return Err(error);

@@ -3,11 +3,12 @@ use super::*;
 use crate::chrome::menu::{ContextMenu, ContextMenuTarget};
 
 impl App {
-    pub(super) fn workspace_group_key(
+    pub(super) fn workspace_group_key_on(
         &self,
+        endpoint_id: &ClientEndpointId,
         workspace_id: &str,
     ) -> Option<(usize, Option<String>)> {
-        let snapshot = &self.projection.snapshot;
+        let snapshot = self.endpoint_snapshot(endpoint_id)?;
         let index = snapshot
             .workspaces
             .iter()
@@ -18,29 +19,35 @@ impl App {
         ))
     }
 
-    pub(super) fn open_workspace_context_menu(&mut self, workspace_id: &str, point: (u16, u16)) {
-        let Some((index, group_key)) = self.workspace_group_key(workspace_id) else {
+    pub(super) fn open_workspace_context_menu(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        workspace_id: &str,
+        point: (u16, u16),
+    ) {
+        let Some((index, group_key)) = self.workspace_group_key_on(endpoint_id, workspace_id)
+        else {
             return;
         };
-        let snapshot = &self.projection.snapshot;
+        let Some(snapshot) = self.endpoint_snapshot(endpoint_id) else {
+            return;
+        };
         let workspace = &snapshot.workspaces[index];
         // The worktree actions run git through machine.exec, so the
         // probe's checkout facts offer the items too — the reference's
         // `is_git: worktree.is_some() || branch.is_some()` (issue #129).
         let is_git = workspace.worktree.is_some() || workspace.branch.is_some();
-        let collapsed =
-            group_key
-                .as_deref()
-                .is_some_and(|key| match &self.projection.active_endpoint_id {
-                    ClientEndpointId::Local => self.shell_state.collapsed_groups.contains(key),
-                    endpoint @ ClientEndpointId::Remote(_) => self
-                        .shell_state
-                        .remote_collapsed_groups
-                        .get(endpoint)
-                        .is_some_and(|groups| groups.contains(key)),
-                });
+        let collapsed = group_key.as_deref().is_some_and(|key| match endpoint_id {
+            ClientEndpointId::Local => self.shell_state.collapsed_groups.contains(key),
+            endpoint @ ClientEndpointId::Remote(_) => self
+                .shell_state
+                .remote_collapsed_groups
+                .get(endpoint)
+                .is_some_and(|groups| groups.contains(key)),
+        });
         self.menu = Some(ContextMenu {
             target: ContextMenuTarget::Workspace {
+                endpoint_id: endpoint_id.clone(),
                 workspace_id: workspace_id.to_owned(),
                 is_git,
                 is_linked_worktree: workspace
@@ -57,10 +64,13 @@ impl App {
         });
     }
 
-    pub(super) fn toggle_workspace_context_group(&mut self, workspace_id: &str) {
-        if let Some((_, Some(key))) = self.workspace_group_key(workspace_id) {
-            let endpoint_id = self.projection.active_endpoint_id.clone();
-            self.toggle_collapsed_group(&endpoint_id, key);
+    pub(super) fn toggle_workspace_context_group(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        workspace_id: &str,
+    ) {
+        if let Some((_, Some(key))) = self.workspace_group_key_on(endpoint_id, workspace_id) {
+            self.toggle_collapsed_group(endpoint_id, key);
         }
     }
 }

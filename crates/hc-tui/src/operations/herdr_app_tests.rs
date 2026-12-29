@@ -202,6 +202,7 @@ async fn create_remote_workspace_registers_herdr_app_with_machine_routing() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .unwrap()
         .unwrap_written();
     assert!(written.herdr_app_warning.is_none());
@@ -273,6 +274,7 @@ async fn herdr_app_failure_leaves_created_terminal_and_hc_tui_layout_intact() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .unwrap()
         .unwrap_written();
     assert!(written.herdr_app_warning.is_some());

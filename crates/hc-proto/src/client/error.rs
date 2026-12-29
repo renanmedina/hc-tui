@@ -109,6 +109,25 @@ impl From<std::io::Error> for Error {
     }
 }
 
+impl Error {
+    pub(crate) fn clone_for_fanout(&self) -> Self {
+        match self {
+            Error::Transport(e) => Error::Transport(e.clone_for_fanout()),
+            Error::Timeout(what) => Error::Timeout(what),
+            Error::Codec(e) => Error::Codec(e.clone_for_fanout()),
+            Error::Closed => Error::Closed,
+            Error::Generation(e) => Error::Generation(e.clone()),
+            Error::FramedRefused => Error::FramedRefused,
+            Error::Rpc(e) => Error::Rpc(e.clone()),
+            Error::Shape(what) => Error::Shape(what.clone()),
+            Error::CoreMismatch { expected, actual } => Error::CoreMismatch {
+                expected: expected.clone(),
+                actual: actual.clone(),
+            },
+        }
+    }
+}
+
 /// One RPC call failed. `Rpc` keeps the core's structured `code`/`message`/
 /// `data` whole; the rest are client-side conditions.
 #[derive(Debug)]
@@ -153,6 +172,22 @@ impl CallError {
     /// `true` when the core answered an RPC error of this kind.
     pub fn is_kind(&self, kind: &str) -> bool {
         matches!(self, CallError::Rpc(e) if e.is_kind(kind))
+    }
+
+    pub(crate) fn clone_for_fanout(&self) -> Self {
+        match self {
+            CallError::Rpc(e) => CallError::Rpc(e.clone()),
+            CallError::Timeout => CallError::Timeout,
+            CallError::Closed => CallError::Closed,
+            CallError::Unsupported { method, reason } => CallError::Unsupported {
+                method: method.clone(),
+                reason: reason.clone(),
+            },
+            CallError::TooLarge { size } => CallError::TooLarge { size: *size },
+            CallError::Full => CallError::Full,
+            CallError::Protocol(what) => CallError::Protocol(what.clone()),
+            CallError::Shape(e) => CallError::Shape(serde::de::Error::custom(e.to_string())),
+        }
     }
 }
 

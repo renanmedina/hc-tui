@@ -214,10 +214,24 @@ impl Pane {
                 // Core grid news ahead of replacement paint — apply it
                 // before the bytes arrive.
                 let grid = (cols.max(1), rows.max(1));
+                let mut suppress_intermediate_draw = false;
                 if live.spec.role == Role::Observe
                     && !live.paint_gate.await_paint()
                     && let Some(vt) = &mut self.vt
                 {
+                    // Settle complete held bytes from an open `?2026h` frame
+                    // into the old VT before capturing appearance so state
+                    // changes omitted by replacement paint (cursor style,
+                    // palette overrides) survive `DECSTR`, while discarding any
+                    // trailing incomplete `?2026` marker prefix.
+                    let settled = self.sync_output.settle_for_resize();
+                    if !settled.is_empty() {
+                        vt.feed(&settled);
+                        self.pending_bells =
+                            self.pending_bells.saturating_add(vt.take_bell_count());
+                        self.pending_clipboard.extend(vt.take_clipboard_writes());
+                        let _ = vt.take_replies();
+                    }
                     if let Some(repaint) = &mut live.repaint {
                         repaint.interrupt(vt, now);
                     } else {
@@ -228,6 +242,9 @@ impl Pane {
                             }
                         }
                     }
+                    // Wait for replacement paint (`?9001l` or fallback) instead
+                    // of presenting the settled pre-resize half-frame.
+                    suppress_intermediate_draw = live.repaint.is_some();
                 }
                 live.core_grid = grid;
                 let expected = live.resize_echoes.reported(grid);
@@ -247,6 +264,9 @@ impl Pane {
                     && let Err(e) = vt.resize(grid.0, grid.1)
                 {
                     live.vt_broken = Some(format!("resize: {e}"));
+                }
+                if suppress_intermediate_draw {
+                    return false;
                 }
             }
             Output::Closed(reason) => {

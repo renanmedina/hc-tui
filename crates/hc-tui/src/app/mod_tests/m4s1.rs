@@ -315,6 +315,7 @@ async fn escape_and_an_outside_press_close_the_menu() {
     assert!(app.menu.is_none());
     app.context_menu_press((2, 2));
     assert!(app.menu.is_some());
+    draw_to(&mut app, 80, 24);
     app.menu_mouse(input::MouseInput {
         kind: MouseEventKind::Down(MouseButton::Left),
         col: 60,

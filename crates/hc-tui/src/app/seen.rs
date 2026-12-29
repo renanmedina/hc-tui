@@ -71,15 +71,27 @@ fn spawn_seen_worker(
 }
 
 impl App {
-    /// `set_operations` also starts the seen writer, once; a restart
-    /// aborts the previous worker first.
+    /// `set_operations` starts (or restarts) the seen writer; a restart
+    /// aborts the previous worker, installs a fresh request channel, and
+    /// clears aborted in-flight markers so pending writes retry cleanly.
     pub(super) fn start_seen_worker(&mut self, open: OpenRpc) {
-        if let Some(requests) = self.seen_req_rx.take() {
-            if let Some(task) = self.seen_task.take() {
-                task.abort();
-            }
-            self.seen_task = Some(spawn_seen_worker(open, requests, self.seen_res_tx.clone()));
+        if let Some(task) = self.seen_task.take() {
+            task.abort();
         }
+        let requests = match self.seen_req_rx.take() {
+            Some(requests) => requests,
+            None => {
+                let (tx, rx) = mpsc::channel(64);
+                self.seen_tx = tx;
+                for (terminal, turn) in self.seen_inflight.drain() {
+                    if self.seen_looked.get(&terminal) == Some(&turn) {
+                        self.seen_looked.remove(&terminal);
+                    }
+                }
+                rx
+            }
+        };
+        self.seen_task = Some(spawn_seen_worker(open, requests, self.seen_res_tx.clone()));
     }
 
     /// `share_seen`: on the active window, each visible pane with a word
@@ -154,6 +166,7 @@ impl Drop for App {
     /// images this client left on the host terminal when `run` ended early
     /// or unwound; a normal exit freed them already.
     fn drop(&mut self) {
+        self.cancel_install_on_drop();
         self.file_preview = None;
         self.release_host_images();
         if let Some(task) = self.seen_task.take() {

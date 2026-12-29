@@ -235,7 +235,10 @@ async fn machine_connect_success_refreshes_machines_and_updates_sidebar_endpoint
     assert!(
         matches!(
             &result,
-            Some(Ok(Outcome::MachineConnected { core })) if core == "core-fake-1"
+            Some(crate::operations::Completion {
+                result: Ok(Outcome::MachineConnected { core }),
+                ..
+            }) if core == "core-fake-1"
         ),
         "unexpected machine.connect outcome"
     );
@@ -274,7 +277,10 @@ async fn machine_connect_failure_surfaces_notice_and_does_not_refresh_machines()
     )
     .await
     .expect("machine.connect error never settled");
-    assert!(matches!(&result, Some(Err(_))));
+    assert!(matches!(
+        &result,
+        Some(crate::operations::Completion { result: Err(_), .. })
+    ));
     harness.app.on_operation(result);
 
     assert!(
@@ -300,9 +306,15 @@ async fn stale_machine_connected_for_different_core_does_not_refresh_machines() 
 
     // A stale connect completion for another core id must be ignored by the
     // core-identity fence and never emit a refresh on the active core.
-    harness.app.on_operation(Some(Ok(Outcome::MachineConnected {
-        core: "other-core".into(),
-    })));
+    harness
+        .app
+        .on_operation(Some(crate::operations::Completion {
+            id: crate::operations::ActionId(1),
+            core: "other-core".into(),
+            result: Ok(Outcome::MachineConnected {
+                core: "other-core".into(),
+            }),
+        }));
 
     pump_title_barrier(&mut harness).await;
     assert_eq!(harness.list_calls.load(Ordering::SeqCst), 1);

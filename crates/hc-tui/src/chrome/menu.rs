@@ -61,6 +61,7 @@ pub(crate) enum ContextMenuAction {
 #[derive(Debug)]
 pub(crate) enum ContextMenuTarget {
     Workspace {
+        endpoint_id: ClientEndpointId,
         workspace_id: String,
         is_git: bool,
         is_linked_worktree: bool,

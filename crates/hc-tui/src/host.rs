@@ -94,7 +94,13 @@ pub fn apply_reply(reply: HostReply, facts: &mut HostFacts) {
         HostReply::CellSize {
             width_px,
             height_px,
-        } => facts.cell_px = Some((width_px, height_px)),
+        } => {
+            if (1..=hc_vt::MAX_CELL_PX).contains(&width_px)
+                && (1..=hc_vt::MAX_CELL_PX).contains(&height_px)
+            {
+                facts.cell_px = Some((width_px, height_px));
+            }
+        }
         // Capability replies feed the App's probe state, not facts.
         HostReply::KeyboardFlags(_)
         | HostReply::SgrPixelMouse(_)
@@ -122,10 +128,10 @@ fn ioctl_cell_px() -> Option<(u32, u32)> {
     if size.columns == 0 || size.rows == 0 || size.width == 0 || size.height == 0 {
         return None;
     }
-    Some((
-        (u32::from(size.width) / u32::from(size.columns)).max(1),
-        (u32::from(size.height) / u32::from(size.rows)).max(1),
-    ))
+    let width_px = (u32::from(size.width) / u32::from(size.columns)).max(1);
+    let height_px = (u32::from(size.height) / u32::from(size.rows)).max(1);
+    (width_px <= hc_vt::MAX_CELL_PX && height_px <= hc_vt::MAX_CELL_PX)
+        .then_some((width_px, height_px))
 }
 
 /// Facts without a color probe — ioctl pitch when the kernel reports
@@ -327,6 +333,21 @@ mod tests {
         let mut facts = HostFacts::default();
         feed(&mut facts, "\x1b[6;20;10t");
         assert_eq!(facts.cell_px, Some((10, 20)));
+    }
+
+    #[test]
+    fn absurd_cell_size_reply_is_rejected() {
+        let mut facts = HostFacts::default();
+        feed(&mut facts, "\x1b[6;4294967295;4294967295t");
+        assert_eq!(facts.cell_px, None);
+        apply_reply(
+            HostReply::CellSize {
+                width_px: hc_vt::MAX_CELL_PX + 1,
+                height_px: 20,
+            },
+            &mut facts,
+        );
+        assert_eq!(facts.cell_px, None);
     }
 
     #[test]

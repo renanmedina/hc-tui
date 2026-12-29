@@ -5,9 +5,12 @@ use crate::{chrome::dialogs::Confirm, operations::Action};
 impl App {
     /// Build the shared `Action::Close`: identity + incarnation fences, a
     /// foreign-membership check per pane, and a deterministic fallback focus.
+    /// `endpoint_id` scopes lookup to a single endpoint snapshot so identical
+    /// workspace ids on different machines never collide.
     /// `tab` scopes to one tab of the workspace; `None` is the whole space.
     pub(super) fn close_action(
         &self,
+        endpoint_id: &ClientEndpointId,
         workspace_id: &str,
         tab: Option<&str>,
         ids: Vec<String>,
@@ -15,11 +18,12 @@ impl App {
         if ids.is_empty() {
             return None;
         }
-        let snapshot = &self.projection.snapshot;
-        let machine = ids
-            .first()
-            .and_then(|id| id.split_once('/').map(|(m, _)| m.to_owned()));
-        let terminals = ids
+        let snapshot = self.endpoint_snapshot(endpoint_id)?;
+        let machine = match endpoint_id {
+            ClientEndpointId::Local => None,
+            ClientEndpointId::Remote(name) => Some(name.clone()),
+        };
+        let terminals: Vec<(String, u64)> = ids
             .iter()
             .filter_map(|id| {
                 self.view
@@ -28,11 +32,11 @@ impl App {
                     .map(|t| (id.clone(), t.created_ms))
             })
             .collect();
-        let active_machine = match &self.projection.active_endpoint_id {
-            crate::chrome::snapshot::ClientEndpointId::Local => None,
-            crate::chrome::snapshot::ClientEndpointId::Remote(name) => Some(name.clone()),
-        };
-        let fallback = if machine == active_machine {
+        if terminals.is_empty() {
+            return None;
+        }
+        let is_active_endpoint = *endpoint_id == self.projection.active_endpoint_id;
+        let fallback = if is_active_endpoint {
             self.projection
                 .layouts
                 .iter()
@@ -82,10 +86,14 @@ impl App {
             remaining
                 .get(at.saturating_sub(1).min(remaining.len().saturating_sub(1)))
                 .and_then(|t| {
-                    self.projection
-                        .layouts
-                        .get(&t.tab_id)
-                        .and_then(|layout| layout.focused.clone())
+                    is_active_endpoint
+                        .then(|| {
+                            self.projection
+                                .layouts
+                                .get(&t.tab_id)
+                                .and_then(|layout| layout.focused.clone())
+                        })
+                        .flatten()
                         .or_else(|| {
                             snapshot
                                 .panes
@@ -116,23 +124,25 @@ impl App {
         })
     }
 
-    fn close_confirm(&mut self, action: Action, workspace_id: &str) {
-        let Some(space) = self
-            .projection
-            .endpoints
+    fn close_confirm(
+        &mut self,
+        action: Action,
+        endpoint_id: &ClientEndpointId,
+        workspace_id: &str,
+    ) {
+        let Some(snapshot) = self.endpoint_snapshot(endpoint_id) else {
+            return;
+        };
+        let Some(space) = snapshot
+            .workspaces
             .iter()
-            .filter_map(|e| e.snapshot.as_deref())
-            .flat_map(|s| &s.workspaces)
             .find(|s| s.workspace_id == workspace_id)
         else {
             return;
         };
-        let count = self
-            .projection
-            .endpoints
+        let count = snapshot
+            .panes
             .iter()
-            .filter_map(|e| e.snapshot.as_deref())
-            .flat_map(|s| &s.panes)
             .filter(|p| p.workspace_id == workspace_id)
             .count();
         let detail = format!(
@@ -153,6 +163,7 @@ impl App {
     /// Close the focused pane, or its whole tab — the `close_pane`/`close_tab`
     /// bindings and their context-menu equivalents on the focused target.
     pub(super) fn close_layout(&mut self, whole_tab: bool) {
+        let endpoint_id = self.projection.active_endpoint_id.clone();
         let (workspace, all_count, last_tab, action) = {
             let snapshot = &self.projection.snapshot;
             let Some(tab) = snapshot.focused_tab_id.clone() else {
@@ -175,13 +186,13 @@ impl App {
                 .tabs
                 .iter()
                 .any(|t| t.workspace_id == workspace && t.tab_id != tab);
-            let Some(action) = self.close_action(&workspace, Some(&tab), ids) else {
+            let Some(action) = self.close_action(&endpoint_id, &workspace, Some(&tab), ids) else {
                 return;
             };
             (workspace, all.len(), last_tab, action)
         };
         if self.shell.confirm_close && last_tab && (whole_tab || all_count == 1) {
-            self.close_confirm(action, &workspace);
+            self.close_confirm(action, &endpoint_id, &workspace);
         } else {
             self.submit_action(action);
         }
@@ -190,6 +201,7 @@ impl App {
     /// A context-menu close may target a tab or pane that is not focused;
     /// the reference `request_tab_close`/`request_pane_close` take the id.
     pub(super) fn close_tab_for(&mut self, workspace_id: &str, tab_id: &str) {
+        let endpoint_id = self.projection.active_endpoint_id.clone();
         let (ids, last_tab) = {
             let snapshot = &self.projection.snapshot;
             let ids = snapshot
@@ -204,17 +216,18 @@ impl App {
                 .any(|t| t.workspace_id == workspace_id && t.tab_id != tab_id);
             (ids, last_tab)
         };
-        let Some(action) = self.close_action(workspace_id, Some(tab_id), ids) else {
+        let Some(action) = self.close_action(&endpoint_id, workspace_id, Some(tab_id), ids) else {
             return;
         };
         if self.shell.confirm_close && last_tab {
-            self.close_confirm(action, workspace_id);
+            self.close_confirm(action, &endpoint_id, workspace_id);
         } else {
             self.submit_action(action);
         }
     }
 
     pub(super) fn close_pane_for(&mut self, workspace_id: &str, tab_id: &str, pane_id: &str) {
+        let endpoint_id = self.projection.active_endpoint_id.clone();
         let (panes, last_tab) = {
             let snapshot = &self.projection.snapshot;
             let panes = snapshot
@@ -228,50 +241,71 @@ impl App {
                 .any(|t| t.workspace_id == workspace_id && t.tab_id != tab_id);
             (panes, last_tab)
         };
-        let Some(action) = self.close_action(workspace_id, Some(tab_id), vec![pane_id.to_owned()])
-        else {
+        let Some(action) = self.close_action(
+            &endpoint_id,
+            workspace_id,
+            Some(tab_id),
+            vec![pane_id.to_owned()],
+        ) else {
             return;
         };
         if self.shell.confirm_close && last_tab && panes == 1 {
-            self.close_confirm(action, workspace_id);
+            self.close_confirm(action, &endpoint_id, workspace_id);
         } else {
             self.submit_action(action);
         }
     }
 
-    /// `request_workspace_close`: kill every pane of the workspace (close
-    /// group is identical for a single root), with the same confirmation.
-    pub(super) fn close_workspace(&mut self, workspace_id: &str) {
+    /// `request_workspace_close`: kill every pane of the workspace on
+    /// `endpoint_id`, with the same confirmation.
+    pub(super) fn close_workspace(&mut self, endpoint_id: &ClientEndpointId, workspace_id: &str) {
         let ids = self
-            .projection
-            .endpoints
-            .iter()
-            .filter_map(|e| e.snapshot.as_deref())
-            .flat_map(|s| &s.panes)
+            .endpoint_snapshot(endpoint_id)
+            .map(|s| &s.panes)
+            .into_iter()
+            .flatten()
             .filter(|p| p.workspace_id == workspace_id)
             .map(|p| p.pane_id.clone())
             .collect::<Vec<_>>();
-        let Some(action) = self.close_action(workspace_id, None, ids) else {
+        let Some(action) = self.close_action(endpoint_id, workspace_id, None, ids) else {
             return;
         };
         if self.shell.confirm_close {
-            self.close_confirm(action, workspace_id);
+            self.close_confirm(action, endpoint_id, workspace_id);
         } else {
             self.submit_action(action);
         }
     }
 
     pub(super) fn close_membership_valid(&self, action: &Action) -> bool {
-        let Action::Close { memberships, .. } = action else {
+        let Action::Close {
+            terminals,
+            memberships,
+            ..
+        } = action
+        else {
             return false;
         };
-        memberships.iter().all(|(id, (space, tab))| {
-            self.projection
-                .endpoints
-                .iter()
-                .filter_map(|e| e.snapshot.as_deref())
-                .flat_map(|s| &s.panes)
-                .any(|p| &p.pane_id == id && &p.workspace_id == space && &p.tab_id == tab)
-        })
+        !terminals.is_empty()
+            && terminals.iter().all(|(id, created_ms)| {
+                self.view
+                    .inventory
+                    .get(id)
+                    .is_some_and(|t| t.created_ms == *created_ms)
+            })
+            && terminals.iter().all(|(id, _)| {
+                let Some((space, tab)) = memberships.get(id) else {
+                    return false;
+                };
+                let endpoint_id = match id.split_once('/') {
+                    Some((machine, _)) => ClientEndpointId::Remote(machine.to_owned()),
+                    None => ClientEndpointId::Local,
+                };
+                self.endpoint_snapshot(&endpoint_id).is_some_and(|s| {
+                    s.panes
+                        .iter()
+                        .any(|p| &p.pane_id == id && &p.workspace_id == space && &p.tab_id == tab)
+                })
+            })
     }
 }

@@ -90,16 +90,16 @@ impl App {
             return;
         }
         if !self.shell_state.sidebar_collapsed {
-            let workspace_id = self
+            let workspace_hit = self
                 .hit_map
                 .workspaces
                 .iter()
                 .find(|h| {
                     h.endpoint_id == self.projection.active_endpoint_id && contains(h.rect, point)
                 })
-                .map(|h| h.workspace_id.clone());
-            if let Some(workspace_id) = workspace_id {
-                self.open_workspace_context_menu(&workspace_id, point);
+                .map(|h| (h.endpoint_id.clone(), h.workspace_id.clone()));
+            if let Some((endpoint_id, workspace_id)) = workspace_hit {
+                self.open_workspace_context_menu(&endpoint_id, &workspace_id, point);
                 return;
             }
         }
@@ -217,6 +217,9 @@ impl App {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                if self.hit_map.context_menu_rows.is_empty() {
+                    return;
+                }
                 let row = self
                     .hit_map
                     .context_menu_rows
@@ -242,26 +245,33 @@ impl App {
         };
         let action = item.action;
         match &menu.target {
-            ContextMenuTarget::Workspace { workspace_id, .. } => match action {
-                ContextMenuAction::Rename => self.rename_workspace_for(workspace_id),
-                ContextMenuAction::Close => self.close_workspace(workspace_id),
+            ContextMenuTarget::Workspace {
+                endpoint_id,
+                workspace_id,
+                ..
+            } => match action {
+                ContextMenuAction::Rename => self.rename_workspace_for(endpoint_id, workspace_id),
+                ContextMenuAction::Close => self.close_workspace(endpoint_id, workspace_id),
                 ContextMenuAction::ToggleGroup => {
-                    self.toggle_workspace_context_group(workspace_id);
+                    self.toggle_workspace_context_group(endpoint_id, workspace_id);
                 }
                 ContextMenuAction::NewWorktree => {
                     self.begin_worktree_action_for(
+                        endpoint_id,
                         crate::input::KeybindAction::NewWorktree,
                         workspace_id,
                     );
                 }
                 ContextMenuAction::OpenWorktree => {
                     self.begin_worktree_action_for(
+                        endpoint_id,
                         crate::input::KeybindAction::OpenWorktree,
                         workspace_id,
                     );
                 }
                 ContextMenuAction::RemoveWorktree => {
                     self.begin_worktree_action_for(
+                        endpoint_id,
                         crate::input::KeybindAction::RemoveWorktree,
                         workspace_id,
                     );

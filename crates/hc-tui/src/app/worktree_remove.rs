@@ -10,7 +10,7 @@
 use super::worktree::WorktreePending;
 use super::*;
 use crate::chrome::worktree::{WorktreeOverlay, WorktreeRemove};
-use crate::operations::Action;
+use crate::operations::{Action, ActionId};
 use std::time::{Duration, Instant};
 
 /// How long the removal waits for the space's programs to stop writing
@@ -25,7 +25,7 @@ pub(super) struct RemoveWait {
     pub deadline: Option<Instant>,
     /// The store request that closes the terminals: its error answers
     /// the wait.
-    pub close_seq: u64,
+    pub close_id: ActionId,
     /// The close request succeeded. The git removal needs this as well
     /// as the terminals leaving the inventory: a failed `doc.set` can
     /// leave the layout pointing at a space whose programs still run.
@@ -128,7 +128,14 @@ impl App {
             self.submit_worktree_remove_git();
             return;
         }
-        let Some(mut action) = self.close_action(&workspace_id, None, ids.clone()) else {
+        let origin_endpoint = self
+            .worktree_origin
+            .as_ref()
+            .map(|origin| origin.endpoint.clone())
+            .unwrap_or_else(|| self.projection.active_endpoint_id.clone());
+        let Some(mut action) =
+            self.close_action(&origin_endpoint, &workspace_id, None, ids.clone())
+        else {
             self.submit_worktree_remove_git();
             return;
         };
@@ -139,11 +146,11 @@ impl App {
         {
             *fallback = Some(next);
         }
-        if self.try_submit_action(action) {
+        if let Some(close_id) = self.try_submit_action(action) {
             self.worktree_remove_wait = Some(RemoveWait {
                 addresses: ids,
                 deadline: Some(Instant::now() + REMOVE_WAIT),
-                close_seq: self.actions_submitted,
+                close_id,
                 closed: false,
             });
         } else {
@@ -250,13 +257,13 @@ impl App {
         })
     }
 
-    /// Request `seq` succeeded: when it is the wait's close, the wait may
+    /// Request `id` succeeded: when it is the wait's close, the wait may
     /// now settle.
-    pub(super) fn on_worktree_close_done(&mut self, seq: u64) {
+    pub(super) fn on_worktree_close_done(&mut self, id: ActionId) {
         let Some(wait) = &mut self.worktree_remove_wait else {
             return;
         };
-        if wait.close_seq == seq {
+        if wait.close_id == id {
             wait.closed = true;
             self.tick_worktree_remove(Instant::now());
         }

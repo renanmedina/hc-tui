@@ -233,7 +233,12 @@ fn parse_host_cell_size_report(buffer: &[u8]) -> Option<(u32, u32)> {
     }
     let height_px = params.next()?.parse::<u32>().ok()?;
     let width_px = params.next()?.parse::<u32>().ok()?;
-    if params.next().is_some() || width_px == 0 || height_px == 0 {
+    if params.next().is_some()
+        || width_px == 0
+        || height_px == 0
+        || width_px > hc_vt::MAX_CELL_PX
+        || height_px > hc_vt::MAX_CELL_PX
+    {
         return None;
     }
     Some((width_px, height_px))

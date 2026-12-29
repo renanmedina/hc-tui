@@ -62,11 +62,12 @@ async fn output_streams_and_the_exit_code_follows() {
 #[tokio::test]
 async fn sigterm_reaches_every_process_in_the_group() {
     let (tx, mut rx) = mpsc::channel(16);
-    let pgid = spawn_group("sleep 30 & sleep 30; echo never", tx, 1).unwrap();
+    let handle = spawn_group("sleep 30 & sleep 30; echo never", tx, 1).unwrap();
+    let pgid = handle.pgid().expect("live pgid");
     assert!(pgid > 0);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(group_alive(pgid), "the group is running before the signal");
-    signal_group(pgid, libc::SIGTERM);
+    handle.cancel(Duration::from_secs(2));
     let deadline = Instant::now() + Duration::from_secs(2);
     while group_alive(pgid) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -83,32 +84,68 @@ async fn sigterm_reaches_every_process_in_the_group() {
     .await
     .expect("the exit event arrives");
     assert_eq!(exit, None, "the shell died from a signal, not a status");
+    assert_eq!(handle.pgid(), None, "reaped child clears supervisor pgid");
 }
 
 #[tokio::test]
-async fn a_group_that_survives_the_grace_period_is_killed() {
-    let signals = std::sync::Mutex::new(Vec::new());
-    reap_after(
-        4242,
-        Duration::ZERO,
-        |_| true,
-        |pgid, signal| signals.lock().unwrap().push((pgid, signal)),
-    )
-    .await;
-    assert_eq!(*signals.lock().unwrap(), [(4242, libc::SIGKILL)]);
+async fn supervisor_escalates_sigkill_after_grace_and_clears_pgid_on_reap() {
+    let (tx, mut rx) = mpsc::channel(16);
+    // Ignore SIGTERM so only the supervisor's post-grace SIGKILL terminates it.
+    let handle = spawn_group("trap '' TERM; echo ready; sleep 30", tx, 2).unwrap();
+    let pgid = handle.pgid().expect("live pgid");
+    // Wait until the shell installed its TERM trap.
+    let ready = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("ready line timed out");
+    assert!(matches!(
+        ready,
+        Some(UpdateEvent::Output { ref line, .. }) if line == "ready"
+    ));
 
-    let signals = std::sync::Mutex::new(Vec::new());
-    reap_after(
-        4242,
-        Duration::ZERO,
-        |_| false,
-        |pgid, signal| signals.lock().unwrap().push((pgid, signal)),
-    )
-    .await;
-    assert!(
-        signals.lock().unwrap().is_empty(),
-        "a group that exited is left alone"
+    handle.cancel(Duration::from_millis(120));
+    let exit = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(event) = rx.recv().await {
+            if let UpdateEvent::Exited { code, .. } = event {
+                return code;
+            }
+        }
+        None
+    })
+    .await
+    .expect("SIGKILL escalation must terminate a SIGTERM-ignoring group");
+    assert_eq!(exit, None);
+    assert_eq!(handle.pgid(), None, "supervisor clears pgid on reap");
+    assert!(!group_alive(pgid));
+}
+
+#[tokio::test]
+async fn supervisor_invalidates_pgid_before_exited_reaches_ui() {
+    // Use a tiny channel capacity so the supervisor can reap the exited child
+    // while `Output` events are still unread and `Exited` has NOT reached the UI.
+    let (tx, mut rx) = mpsc::channel(1);
+    let handle = spawn_group("echo line1; echo line2; exit 0", tx, 3).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while handle.pgid().is_some() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        handle.pgid(),
+        None,
+        "pgid must clear at reap time before the UI drains Exited"
     );
+    // Calling cancel / cancel_sync in this window is a safe no-op.
+    handle.cancel(Duration::from_millis(10));
+    handle.cancel_sync();
+    // Drain the queued output and final Exited cleanly.
+    let mut saw_exit = false;
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+        if let UpdateEvent::Exited { code, .. } = ev {
+            assert_eq!(code, Some(0));
+            saw_exit = true;
+            break;
+        }
+    }
+    assert!(saw_exit);
 }
 
 #[tokio::test]

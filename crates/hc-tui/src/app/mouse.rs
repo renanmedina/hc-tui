@@ -100,7 +100,8 @@ impl App {
 
     pub(crate) fn on_mouse(&mut self, mouse: MouseInput) -> MouseOutcome {
         self.end_presses_at_left_press(mouse.kind);
-        if self.file_preview.is_some() {
+        let overlay = super::overlay::OverlayPlan::from_app(self).topmost;
+        if overlay == Some(super::overlay::OverlayKind::FilePreview) {
             let changed = mouse.kind != MouseEventKind::Moved;
             if changed {
                 self.handle_file_preview_mouse(mouse);
@@ -109,11 +110,15 @@ impl App {
             }
             return MouseOutcome::Forwarded;
         }
-        if self.popup_mouse(&mouse) {
+        if matches!(
+            overlay,
+            Some(super::overlay::OverlayKind::Popup | super::overlay::OverlayKind::PopupPending)
+        ) && self.popup_mouse(&mouse)
+        {
             self.sched.mark_dirty(Instant::now());
             return MouseOutcome::Changed;
         }
-        if self.peek_mouse(&mouse) {
+        if overlay == Some(super::overlay::OverlayKind::Peek) && self.peek_mouse(&mouse) {
             self.sched.mark_dirty(Instant::now());
             return MouseOutcome::Changed;
         }
@@ -143,56 +148,57 @@ impl App {
                 return MouseOutcome::Changed;
             }
         }
-        if self.dialog.is_some() {
-            self.dialog_mouse(mouse);
-            return MouseOutcome::Changed;
-        }
-        if self.worktree.is_some() {
-            self.worktree_mouse(mouse);
-            self.sched.mark_dirty(Instant::now());
-            return MouseOutcome::Changed;
-        }
-        // The global command menu and the context menu overlay everything
-        // but a dialog; each owns move highlight and press activation until
-        // it closes.
-        if self.global_menu.is_some() {
-            self.global_menu_mouse(mouse);
-            self.sched.mark_dirty(Instant::now());
-            return MouseOutcome::Changed;
-        }
-        if self.machines.is_some() {
-            self.machines_mouse(mouse);
-            self.sched.mark_dirty(Instant::now());
-            return MouseOutcome::Changed;
-        }
-        if self.menu.is_some() {
-            self.menu_mouse(mouse);
-            self.sched.mark_dirty(Instant::now());
-            return MouseOutcome::Changed;
-        }
-        if self.help {
-            self.handle_help_mouse(mouse);
-            self.sched.mark_dirty(Instant::now());
-            return MouseOutcome::Changed;
-        }
-        // The navigator overlay owns every mouse event while open —
-        // `mouse.rs`'s Navigator branch routes row/search/scrollbar
-        // hits, outside dismissal and the wheel before any chrome hit.
-        if self.navigator.is_some() {
-            self.handle_navigator_mouse(mouse);
-            self.sched.mark_dirty(Instant::now());
-            return MouseOutcome::Changed;
-        }
-        // The Settings overlay owns its popup: tab/choice/button hits,
-        // outside-press cancel — the reference's Settings mouse branch.
-        if self.update_modal.is_some() {
-            self.handle_update_mouse(mouse);
-            return MouseOutcome::Changed;
-        }
-        if self.settings.is_some() {
-            self.handle_settings_mouse(mouse);
-            self.sched.mark_dirty(Instant::now());
-            return MouseOutcome::Changed;
+        match overlay {
+            Some(super::overlay::OverlayKind::Dialog) => {
+                self.dialog_mouse(mouse);
+                return MouseOutcome::Changed;
+            }
+            Some(super::overlay::OverlayKind::Worktree) => {
+                self.worktree_mouse(mouse);
+                self.sched.mark_dirty(Instant::now());
+                return MouseOutcome::Changed;
+            }
+            Some(super::overlay::OverlayKind::GlobalMenu) => {
+                self.global_menu_mouse(mouse);
+                self.sched.mark_dirty(Instant::now());
+                return MouseOutcome::Changed;
+            }
+            Some(super::overlay::OverlayKind::ContextMenu) => {
+                self.menu_mouse(mouse);
+                self.sched.mark_dirty(Instant::now());
+                return MouseOutcome::Changed;
+            }
+            Some(super::overlay::OverlayKind::Machines) => {
+                self.machines_mouse(mouse);
+                self.sched.mark_dirty(Instant::now());
+                return MouseOutcome::Changed;
+            }
+            Some(super::overlay::OverlayKind::UpdateModal) => {
+                self.handle_update_mouse(mouse);
+                return MouseOutcome::Changed;
+            }
+            Some(super::overlay::OverlayKind::Settings) => {
+                self.handle_settings_mouse(mouse);
+                self.sched.mark_dirty(Instant::now());
+                return MouseOutcome::Changed;
+            }
+            Some(super::overlay::OverlayKind::Navigator) => {
+                self.handle_navigator_mouse(mouse);
+                self.sched.mark_dirty(Instant::now());
+                return MouseOutcome::Changed;
+            }
+            Some(super::overlay::OverlayKind::Help) => {
+                self.handle_help_mouse(mouse);
+                self.sched.mark_dirty(Instant::now());
+                return MouseOutcome::Changed;
+            }
+            Some(
+                super::overlay::OverlayKind::FilePreview
+                | super::overlay::OverlayKind::Popup
+                | super::overlay::OverlayKind::PopupPending
+                | super::overlay::OverlayKind::Peek,
+            )
+            | None => {}
         }
         if contains(self.take_control_hit, (mouse.col, mouse.row)) {
             if mouse.kind == MouseEventKind::Down(MouseButton::Left) {

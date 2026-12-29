@@ -134,8 +134,14 @@ async fn after_the_login_it_returns_to_the_terminal_without_connecting() {
 async fn a_login_terminal_that_never_started_is_forgotten() {
     let mut app = fleet();
     let _rx = operations(&mut app);
+    core_id(&mut app, "core-fake-1");
     choose_by_key(&mut app, remote("host-c"));
-    app.on_operation(Some(Err("no terminal".into())));
+    let id = app.popup_pending.as_ref().unwrap().action_id;
+    app.on_operation(Some(crate::operations::Completion {
+        id,
+        core: "core-fake-1".into(),
+        result: Err("no terminal".into()),
+    }));
     assert!(app.machine_login.is_none());
 }
 
@@ -151,7 +157,7 @@ async fn a_login_that_found_a_float_run_in_flight_is_not_kept() {
     app.log_in_or_connect("host-c".into());
     assert!(app.machine_login.is_none());
     assert!(!app.shows_machine_login());
-    app.machine_login_started("t-other");
+    app.machine_login_started(crate::operations::ActionId(999), "t-other");
     assert!(app.machine_login.is_none());
 }
 

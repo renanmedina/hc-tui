@@ -92,29 +92,81 @@ fn control_parent() -> PathBuf {
 }
 
 /// Creates `dir` private to this user (0700) and returns it, or `None`
-/// when it exists and this user does not own it or group/other can
-/// write it — a control socket in such a directory could be taken over.
+/// when `dir` is a symlink, not a directory, owned by another user, or
+/// accessible to group/other — a control socket in such a directory could
+/// be taken over or observed.
+///
+/// The leaf is created/opened relative to its parent fd with
+/// `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` and verified with `fstat` on the
+/// opened descriptor so path swaps and leaf symlinks cannot redirect or
+/// mutate an unrelated target.
 #[cfg(unix)]
 fn private_dir(dir: PathBuf) -> Option<PathBuf> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-    let safe = |meta: &std::fs::Metadata| {
-        meta.is_dir()
-            && meta.uid() == unsafe { libc::getuid() }
-            && meta.permissions().mode() & 0o022 == 0
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let parent = dir.parent()?;
+    let leaf = dir.file_name()?;
+    let parent_c = CString::new(parent.as_os_str().as_bytes()).ok()?;
+    let leaf_c = CString::new(leaf.as_bytes()).ok()?;
+
+    let parent_raw = unsafe {
+        libc::open(
+            parent_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
     };
-    if let Ok(meta) = std::fs::metadata(&dir)
-        && !safe(&meta)
-    {
+    if parent_raw < 0 {
         return None;
     }
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        .ok()?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok()?;
-    let meta = std::fs::metadata(&dir).ok()?;
-    safe(&meta).then_some(dir)
+    // SAFETY: `parent_raw` is a fresh, valid fd returned by `open`.
+    let parent_fd = unsafe { OwnedFd::from_raw_fd(parent_raw) };
+
+    let created = if unsafe { libc::mkdirat(parent_fd.as_raw_fd(), leaf_c.as_ptr(), 0o700) } == 0 {
+        true
+    } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::EEXIST) {
+        false
+    } else {
+        return None;
+    };
+
+    let leaf_raw = unsafe {
+        libc::openat(
+            parent_fd.as_raw_fd(),
+            leaf_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if leaf_raw < 0 {
+        return None;
+    }
+    // SAFETY: `leaf_raw` is a fresh, valid fd returned by `openat`.
+    let leaf_fd = unsafe { OwnedFd::from_raw_fd(leaf_raw) };
+
+    let euid = unsafe { libc::geteuid() };
+    let stat_fd = |fd: &OwnedFd| -> Option<libc::stat> {
+        let mut st = std::mem::MaybeUninit::<libc::stat>::zeroed();
+        let rc = unsafe { libc::fstat(fd.as_raw_fd(), st.as_mut_ptr()) };
+        (rc == 0).then(|| unsafe { st.assume_init() })
+    };
+    let is_private_dir = |st: &libc::stat| -> bool {
+        let is_dir = (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
+        let perms = st.st_mode & 0o777;
+        is_dir && st.st_uid == euid && (perms & 0o077) == 0 && (perms & 0o700) == 0o700
+    };
+
+    let mut st = stat_fd(&leaf_fd)?;
+    if created && (st.st_mode & 0o777) != 0o700 {
+        // Normalize a freshly created leaf (e.g. if umask masked owner bits
+        // or parent setgid bits propagated) via the opened fd, never by path.
+        if unsafe { libc::fchmod(leaf_fd.as_raw_fd(), 0o700) } != 0 {
+            return None;
+        }
+        st = stat_fd(&leaf_fd)?;
+    }
+
+    is_private_dir(&st).then_some(dir)
 }
 
 #[cfg(all(test, unix))]
@@ -242,5 +294,68 @@ mod tests {
                 PathBuf::from(format!("/tmp/hc-tui-ssh-{uid}"))
             );
         }
+    }
+
+    #[test]
+    fn private_dir_creates_0700_and_reuses_existing_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = TempGuard::new("hctui-priv-ok");
+        let target = base.0.join("hc-tui-ssh");
+        assert_eq!(private_dir(target.clone()), Some(target.clone()));
+        let mode = std::fs::symlink_metadata(&target)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
+        // Existing private dir is accepted without error.
+        assert_eq!(private_dir(target.clone()), Some(target));
+    }
+
+    #[test]
+    fn private_dir_rejects_symlink_without_mutating_target() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let base = TempGuard::new("hctui-priv-sym");
+        let real = base.0.join("victim");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = base.0.join("hc-tui-ssh");
+        symlink(&real, &link).unwrap();
+
+        assert_eq!(private_dir(link), None);
+        let mode = std::fs::symlink_metadata(&real)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o755,
+            "symlink target permissions must not be mutated"
+        );
+    }
+
+    #[test]
+    fn private_dir_rejects_non_private_existing_dir_and_regular_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = TempGuard::new("hctui-priv-bad");
+        for bad_mode in [0o755, 0o777] {
+            let dir = base.0.join(format!("dir-{bad_mode:o}"));
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(bad_mode)).unwrap();
+            assert_eq!(private_dir(dir.clone()), None);
+            let after = std::fs::symlink_metadata(&dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                after, bad_mode,
+                "existing unsafe dir mode must not be rewritten"
+            );
+        }
+
+        let file = base.0.join("not-a-dir");
+        std::fs::write(&file, b"hi").unwrap();
+        assert_eq!(private_dir(file), None);
     }
 }

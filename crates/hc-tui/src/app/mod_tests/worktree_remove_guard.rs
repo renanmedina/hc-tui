@@ -355,16 +355,22 @@ async fn an_unrelated_error_does_not_end_the_worktree_step_in_flight() {
         .worktree_pending
         .as_ref()
         .expect("the re-check is in flight");
-    let step_seq = step.seq;
-    // An earlier request (say a focus write) fails first: store results
-    // arrive in submit order, so it is the one before the step.
-    app.actions_completed = step_seq - 2;
-    app.on_operation(Some(Err("focus write failed".into())));
+    let step_id = step.id;
+    // An unrelated earlier request (say a focus write) fails first: explicit
+    // ActionId keeps it from clearing the worktree step in flight.
+    app.on_operation(Some(crate::operations::Completion {
+        id: crate::operations::ActionId(step_id.0.saturating_sub(1)),
+        core: "core-fake-1".into(),
+        result: Err("focus write failed".into()),
+    }));
     assert!(app.worktree_pending.is_some(), "not this step's error");
     assert!(overlay(&app).removing);
     // The step's own error lands in the overlay.
-    app.actions_completed = step_seq - 1;
-    app.on_operation(Some(Err("git exploded".into())));
+    app.on_operation(Some(crate::operations::Completion {
+        id: step_id,
+        core: "core-fake-1".into(),
+        result: Err("git exploded".into()),
+    }));
     assert!(app.worktree_pending.is_none());
     assert_eq!(overlay(&app).error.as_deref(), Some("git exploded"));
     assert!(!overlay(&app).removing);

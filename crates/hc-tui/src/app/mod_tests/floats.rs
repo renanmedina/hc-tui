@@ -41,6 +41,9 @@ pub(super) fn ephemeral(line: &str) -> CustomCommandKeybind {
 pub(super) fn pending(app: &mut App) {
     app.open_attach = Arc::new(|_| Box::pin(std::future::pending()));
     app.pane = pane::Pane::new(app.pane_tx.clone(), app.open_attach.clone());
+    if app.operations.is_none() {
+        app.set_operations(Arc::new(|| Box::pin(std::future::pending())));
+    }
 }
 
 pub(super) fn operations(app: &mut App) -> mpsc::Receiver<testcore::FakeCore> {
@@ -101,8 +104,12 @@ pub(super) fn spawn_shown(app: &mut App, terminal: &str, created_ms: u64) -> Flo
         command: "alt+f".into(),
     };
     app.run_custom_command(&command("exec \"${SHELL:-sh}\""));
-    assert!(app.popup_pending.is_some(), "the float run is armed");
-    app.on_popup_spawned(terminal.into(), created_ms);
+    let id = app
+        .popup_pending
+        .as_ref()
+        .expect("the float run is armed")
+        .action_id;
+    app.on_popup_spawned(id, terminal.into(), created_ms);
     assert!(app.popup.is_some(), "the float shows");
     key
 }
@@ -342,8 +349,12 @@ async fn a_hidden_float_survives_a_spawn_elsewhere() {
 async fn a_run_error_frees_the_pending_float() {
     let mut app = two_spaces();
     app.run_custom_command(&command("exec \"${SHELL:-sh}\""));
-    assert!(app.popup_pending.is_some());
-    app.on_operation(Some(Err("run failed".into())));
+    let id = app.popup_pending.as_ref().unwrap().action_id;
+    app.on_operation(Some(crate::operations::Completion {
+        id,
+        core: "id-host-a".into(),
+        result: Err("run failed".into()),
+    }));
     assert!(app.popup_pending.is_none(), "the pending arm releases");
 }
 
@@ -355,12 +366,12 @@ async fn a_late_spawn_parks_under_the_request_time_owner() {
         command: "alt+f".into(),
     };
     app.run_custom_command(&command("exec \"${SHELL:-sh}\""));
-    assert!(app.popup_pending.is_some());
+    let id = app.popup_pending.as_ref().unwrap().action_id;
     app.focused = Some("t2".into());
     app.reconcile_published_view();
     // `Outcome::Ran` lands after the switch — it registers hidden under
     // the old owner, never on t2's tab.
-    app.on_popup_spawned("t9".into(), 9);
+    app.on_popup_spawned(id, "t9".into(), 9);
     assert!(app.popup.is_none());
     let entry = app.floats.get(&key).expect("parked under its own tab");
     assert_eq!(entry.terminal, "t9");

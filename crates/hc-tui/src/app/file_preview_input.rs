@@ -366,7 +366,9 @@ impl App {
                     } else {
                         self.file_preview = None;
                     }
-                } else if !contains(self.file_preview_hits.area) {
+                } else if !self.file_preview_hits.area.is_empty()
+                    && !contains(self.file_preview_hits.area)
+                {
                     self.file_preview = None;
                 }
             }

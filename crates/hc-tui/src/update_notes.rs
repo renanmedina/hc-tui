@@ -73,6 +73,7 @@ pub(crate) async fn fetch_releases_json() -> Option<String> {
     let output = tokio::time::timeout(
         FETCH_TIMEOUT,
         tokio::process::Command::new("curl")
+            .kill_on_drop(true)
             .args([
                 "-fsSL",
                 "--connect-timeout",

@@ -8,7 +8,36 @@ All notable changes to hc-tui are documented here. The format follows
 
 ### Added
 
+- hc-tui only: `keys.toggle_split_direction` (unbound by default) turns the split that holds the focused pane between side by side and stacked, keeping the pane order and the split ratio.
+
+## 0.1.65 — 2026-12-29
+
+### Fixed
+
+- Revalidate terminal incarnation (`created_ms`) and fresh `herdr-app` workspace membership immediately before every `terminal.kill` in multi-target closes (including the first target), discard queued human input unconditionally on warm-attach incarnation mismatch before cold reopen, and capture image-paste core/incarnation/target-kind at gesture start so terminal restarts during async clipboard reads cannot deliver paths to replacement programs.
+- Replace scalar pending-action counters with an explicit `ActionId`-keyed outstanding-action table scoped by core id, store generation, and lane; supervise every execution lane independently so a single stopped lane immediately retires only its affected pending actions/UI state and surfaces an error notice without stranding other lanes, and retire stale actions cleanly on core switch or store replacement.
+- Hold lifecycle locks across non-blocking `SIGKILL`/`SIGTERM` delivery in the host audio worker and a dedicated installer process supervisor so signals never race with child reaping or PID/PGID reuse; propagate audio worker thread-creation failures without caching a dead worker, perform bounded audio teardown on clean CLI exit, and publish actual backend start timestamps via `PlaybackPoll::Starting` so audio progress never drifts during startup preparation.
+- Bind `SingleFlight` attach publication to a temporary claim lease over a weak live cache so cancelling all waiting attaches after publication and before claiming tears down the unclaimed transport immediately while preserving `shared_rpc` idle caching.
+- Restrict eager `edit_scrollback` temporary-snapshot deletion to positive definitive `terminal.run` refusals (treating undecodable `CallError::Shape` replies and transport errors as ambiguous), add remote-side `.unclaimed` ownership handoff and bounded expiry for orphaned snapshots, route `EditScrollback` on its own dedicated execution lane with end-to-end submission deadlines so slow image uploads never head-of-line block editor launches, and allow `Esc` to cancel pending popups and reap late-spawning terminals.
+- Preserve pre-resize appearance updates (cursor shape and palette overrides) held inside an open `?2026h` synchronized frame ahead of observer replacement paints without presenting an intermediate frame, and gate direct `toggle_lock` bindings through `OverlayPlan` so `UpdateModal`, `Peek`, and `PopupPending` can no longer be bypassed into keyboard lock.
+- Scope workspace rename, worktree context-menu actions, and `layout_edit_on` strictly to their target endpoint when local and remote workspace ids collide; propagate live-reloaded `[advanced]` scrollback budgets to existing panes for future cold attaches without rebuilding live VTs; tighten hard-wrapped link stitching so complete standalone URLs and independent paths on adjacent lines are not merged; and recognize incomplete URI scheme boundaries (`sandbox:`, `file:`, `http:`, `https:`) before trimming trailing punctuation.
+
+## 0.1.64 — 2026-12-29
+
+### Added
+
+- hc-tui only: opt in to agent status icons in desktop tab titles with `[ui] tab_status_indicators = true`.
+
 - hc-tui only: opt-in `[ui] open_no_parent_workers_as_popup = true` (default `false`, live-reloaded): an agent with no parent (`hc run --no-parent`) and no placement of its own gets no tab. Its row opens it in the popup that workers open in. An interactive shell keeps its tab, and an agent keeps its own when its machine has no other tab.
+
+### Fixed
+
+- Hardened `hc-vt` FFI callback ownership (`Box::into_raw`/`from_raw`), zero-width/zero-height pixel-size guards, atomic `0700` SSH control-socket directory verification, and endpoint-scoped workspace closing so remote close confirmations cannot delete unrelated machines' terminals.
+- Hardened `hc-proto` connection lifecycle and fan-out: fixed `Client` closed-state propagation, bounded/cancellable single-flight `shared_rpc` fan-out so failing or cancelled openers do not deadlock waiters, replaced `CorePin` `RwLock` with lock-free/poison-safe semantics and `Arc<AtomicBool>` drift signalling, and ensured warm attach mismatches tear down cleanly.
+- Isolated observer VT repaint error boundaries, bounded scrollback export reads with hard per-chunk deadlines and guaranteed temporary-file cleanup, and tightened `screen_text` slice bounds.
+- Replaced the single-lane FIFO operations store with an explicit `ActionId`-attributed 3-lane store (layout, transfer, and popup/worktree/machine ops) so slow transfers or worktree commands never block layout/focus operations, typed `is_gone` matching avoids false positives, refused popup/float submissions disarm cleanly, and image-paste uploads revalidate terminal incarnation (`created_ms`).
+- Unified overlay Z-order, input/mouse/paste routing, cursor suppression, and key-repeat identity under `OverlayPlan`; invalidated all cached hit maps on `Resize`; removed per-click `ShellHitMap` cloning; brought live config reload into parity with startup validation (including `[advanced]`, `[worktrees]`, and `keys.remote_image_paste`); moved host audio preview slicing/spawning/reaping onto a non-blocking coalescing background worker; hardened installer/curl teardown and background worker restarts; fixed same-buffer `?1003h`/`?1003l` mouse-capture tracking; and reserved an event slot in `HostOut` so terminal failure notifications are never crowded out by unread `FrameDone` bursts.
+- Reconstruct file paths, `sandbox:/` / `file:/` URIs, and `http(s)://` URLs split across TUI hard-wrapped lines (explicit newlines with continuation indentation, such as Codex CLI paragraph wraps) when `Ctrl+Click`ing or hovering on any wrapped segment, and reject standalone directory URIs ending with `/`.
 
 ## 0.1.63 — 2026-12-28
 

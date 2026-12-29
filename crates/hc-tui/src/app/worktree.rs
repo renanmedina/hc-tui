@@ -13,7 +13,7 @@ use crate::chrome::snapshot::{ClientEndpointId, ClientShellSnapshot};
 use crate::chrome::worktree::{WorktreeCreate, WorktreeOpen, WorktreeOpenEntry, WorktreeOverlay};
 use crate::chrome::worktree_render::{accept_branch, sync_create_path};
 use crate::input::KeybindAction;
-use crate::operations::{Action, WorktreeKind};
+use crate::operations::{Action, ActionId, WorktreeKind};
 
 /// What a worktree step is: a store error routes to the overlay when one
 /// is open, else to an Unavailable notice.
@@ -24,12 +24,12 @@ pub(super) enum WorktreePending {
     Remove,
 }
 
-/// The worktree step in flight. The store answers in submit order, so
-/// `seq` (the count of actions submitted when it went out) ties an
-/// outcome or error to this step and no other.
+/// The worktree step in flight, correlated by its explicit [`ActionId`] so
+/// out-of-order completions across lanes never mis-attribute an outcome or
+/// error.
 pub(super) struct WorktreeStep {
     pub kind: WorktreePending,
-    pub seq: u64,
+    pub id: ActionId,
 }
 
 /// Where a worktree action started: the core, the endpoint whose
@@ -52,13 +52,19 @@ impl App {
             self.show_notice("Unavailable", "Worktree actions need a focused workspace");
             return;
         };
-        self.begin_worktree_action_for(action, &workspace_id);
+        let endpoint = self.projection.active_endpoint_id.clone();
+        self.begin_worktree_action_for(&endpoint, action, &workspace_id);
     }
 
-    /// The context-menu entry targets an explicit workspace. New/open
-    /// start from the repo parent; remove only applies to a linked
-    /// worktree (the reference's gates, herdr-app's linked-only rule).
-    pub(super) fn begin_worktree_action_for(&mut self, action: KeybindAction, workspace_id: &str) {
+    /// The context-menu entry targets an explicit workspace within its owning
+    /// endpoint. New/open start from the repo parent; remove only applies to a
+    /// linked worktree (the reference's gates, herdr-app's linked-only rule).
+    pub(super) fn begin_worktree_action_for(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        action: KeybindAction,
+        workspace_id: &str,
+    ) {
         if self.worktree.is_some() || self.worktree_pending.is_some() {
             return;
         }
@@ -66,7 +72,7 @@ impl App {
             self.show_notice("Unavailable", "Worktree actions need a connected core");
             return;
         };
-        let endpoint = self.projection.active_endpoint_id.clone();
+        let endpoint = endpoint_id.clone();
         let kind = match action {
             KeybindAction::NewWorktree => WorktreeKind::New,
             KeybindAction::OpenWorktree => WorktreeKind::Open,
@@ -145,16 +151,13 @@ impl App {
             self.cancel_worktree("Core changed; reopen the worktree action");
             return false;
         }
-        let submitted = self.try_submit_action(action);
-        if submitted {
-            self.worktree_pending = Some(WorktreeStep {
-                kind: pending,
-                seq: self.actions_submitted,
-            });
+        if let Some(id) = self.try_submit_action(action) {
+            self.worktree_pending = Some(WorktreeStep { kind: pending, id });
+            true
         } else {
             self.release_worktree_busy();
+            false
         }
-        submitted
     }
 
     /// Drop every in-flight worktree marker and reopen the overlay's
@@ -179,11 +182,11 @@ impl App {
         self.worktree_origin = None;
     }
 
-    /// Take the step in flight when `seq` answers it; false for an
+    /// Take the step in flight when `id` answers it; false for an
     /// outcome nobody waits for (a cancelled action's late answer).
-    pub(super) fn take_worktree_step(&mut self, seq: u64) -> bool {
+    pub(super) fn take_worktree_step(&mut self, id: ActionId) -> bool {
         self.worktree_pending
-            .take_if(|step| step.seq == seq)
+            .take_if(|step| step.id == id)
             .is_some()
     }
 

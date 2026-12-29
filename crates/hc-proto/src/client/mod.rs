@@ -17,6 +17,7 @@ mod call;
 mod error;
 mod pump;
 mod shared_rpc;
+mod single_flight;
 mod wire;
 
 #[doc(hidden)]

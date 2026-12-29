@@ -36,13 +36,23 @@ case "$file" in
   *) [ -n "$cwd" ] && file="${cwd%/}/$file" ;;
 esac
 ed="${VISUAL:-${EDITOR:-}}"
-if [ -z "$ed" ]; then
+if [ -n "$ed" ]; then
+  if [ -x "$ed" ] && [ ! -d "$ed" ]; then
+    set -- "$ed"
+  else
+    set -f
+    set -- $ed
+    set +f
+  fi
+else
+  set --
+fi
+if [ "$#" -eq 0 ]; then
   for cand in nvim vim vi nano less; do
-    if command -v "$cand" >/dev/null 2>&1; then ed="$cand"; break; fi
+    if command -v "$cand" >/dev/null 2>&1; then set -- "$cand"; break; fi
   done
 fi
-[ -n "$ed" ] || { printf 'No editor found ($VISUAL/$EDITOR/nvim/vim/vi/nano/less)\n'; read -r _; exit 1; }
-set -- $ed
+[ "$#" -gt 0 ] || { printf 'No editor found ($VISUAL/$EDITOR/nvim/vim/vi/nano/less)\n'; read -r _; exit 1; }
 prog="$1"; shift
 base="${prog##*/}"
 if [ -n "$line" ]; then
@@ -148,15 +158,15 @@ impl App {
                 rows: geometry.terminal_rows,
             });
         }
-        self.popup_pending = Some(PopupPending {
-            width,
-            height,
-            persistent: false,
-            owner: String::new(),
-            command: String::new(),
-        });
-        if !self.try_submit_action(Action::RunPopup { params }) {
-            self.popup_pending = None;
+        if let Some(action_id) = self.try_submit_action(Action::RunPopup { params }) {
+            self.popup_pending = Some(PopupPending {
+                action_id,
+                width,
+                height,
+                persistent: false,
+                owner: String::new(),
+                command: String::new(),
+            });
         }
     }
 

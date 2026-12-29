@@ -533,7 +533,12 @@ fn worker_loop(
                         .iter()
                         .any(|u| matches!(u, QueuedUnit::Frame(_)));
                     drop(state);
-                    let _ = events.try_send(HostOutEvent::FrameDone);
+                    // Reserve one slot in the bounded channel for a terminal
+                    // `Failed` event so unconsumed `FrameDone` signals can
+                    // never crowd out a permanent host-output failure.
+                    if events.capacity() > 1 {
+                        let _ = events.try_send(HostOutEvent::FrameDone);
+                    }
                 }
             }
         }
@@ -629,7 +634,18 @@ mod tests {
 
     fn nonblocking_pipe() -> (std::fs::File, OwnedFd) {
         let mut fds = [0 as libc::c_int; 2];
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        #[cfg(target_os = "linux")]
+        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+            for fd in fds {
+                assert_eq!(
+                    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+                    0
+                );
+            }
+        }
         unsafe {
             let flags = libc::fcntl(fds[1], libc::F_GETFL);
             assert!(flags >= 0);
@@ -749,5 +765,67 @@ mod tests {
         assert!(drop_start.elapsed() < Duration::from_millis(100));
         // Keep _reader_never_drains alive until after shutdown completed.
         let _ = _reader_never_drains.into_raw_fd();
+    }
+
+    #[tokio::test]
+    async fn unconsumed_frame_done_events_never_crowd_out_terminal_failure() {
+        // Use a UnixStream pair so `shutdown(Shutdown::Both)` tears down the
+        // peer immediately in the kernel even if a sibling test is mid-fork()
+        // before exec() applies FD_CLOEXEC.
+        let (mut reader, writer) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        let write_fd: OwnedFd = writer.into();
+        let probe = Arc::new(Probe::default());
+        let mut out = HostOut::spawn_fd(write_fd, true, probe).unwrap();
+        let mut events = out.take_events().unwrap();
+        let handle = out.handle();
+
+        // Drain 12 small frames without reading `events` so the channel fills
+        // up to its `FrameDone` cap (capacity - 1).
+        for _ in 0..12 {
+            handle.submit_frame(b"frame".to_vec()).unwrap();
+            let mut buf = [0u8; 5];
+            reader.read_exact(&mut buf).unwrap();
+            while handle.frame_busy() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+
+        // Tear down the peer immediately and submit one more frame to trigger failure.
+        let _ = reader.shutdown(std::net::Shutdown::Both);
+        drop(reader);
+        let submit_res = handle.submit_frame(b"boom".to_vec());
+
+        let mut received = Vec::new();
+        let mut timed_out = false;
+        let mut saw_failed = false;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(2), events.recv()).await {
+                Ok(Some(ev)) => {
+                    let is_failed = matches!(ev, HostOutEvent::Failed(_));
+                    received.push(ev);
+                    if is_failed {
+                        saw_failed = true;
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    timed_out = true;
+                    break;
+                }
+            }
+        }
+        let state = handle.shared.state.lock().unwrap();
+        assert!(
+            saw_failed,
+            "HostOutEvent::Failed must still be delivered after unread FrameDone bursts \
+             (submit_res={submit_res:?}, timed_out={timed_out}, received={received:?}, \
+             exited={}, error={:?}, frame_busy={}, queue_len={})",
+            state.exited,
+            state.error,
+            state.frame_busy,
+            state.queue.len()
+        );
     }
 }

@@ -51,6 +51,7 @@ pub(super) async fn result(store: &mut Store) -> Result<Outcome, String> {
         .await
         .unwrap()
         .unwrap()
+        .result
 }
 
 #[tokio::test]

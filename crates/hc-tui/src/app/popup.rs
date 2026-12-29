@@ -87,6 +87,7 @@ pub(super) struct PopupState {
 /// flight — `Outcome::Ran` opens the popup with it.
 #[derive(Debug, Clone)]
 pub(super) struct PopupPending {
+    pub action_id: crate::operations::ActionId,
     pub width: Option<PopupSize>,
     pub height: Option<PopupSize>,
     /// Persistent floats bind their owning tab at request time, so an
@@ -245,21 +246,50 @@ impl App {
                 rows: geometry.terminal_rows,
             });
         }
-        self.popup_pending = Some(PopupPending {
-            width: command.width,
-            height: command.height,
-            persistent: false,
-            owner: String::new(),
-            command: String::new(),
-        });
-        self.submit_action(Action::RunPopup { params });
+        if let Some(action_id) = self.try_submit_action(Action::RunPopup { params }) {
+            self.popup_pending = Some(PopupPending {
+                action_id,
+                width: command.width,
+                height: command.height,
+                persistent: false,
+                owner: String::new(),
+                command: String::new(),
+            });
+        }
+    }
+
+    /// Cancels an in-flight `popup_pending` request (`Esc` while waiting) so
+    /// the UI never stays locked out behind a slow remote spawn. If the remote
+    /// `terminal.run` still succeeds later, [`on_popup_spawned`] kills the
+    /// orphaned popup terminal instead of attaching it.
+    pub(super) fn cancel_pending_popup(&mut self) {
+        let Some(pending) = self.popup_pending.take() else {
+            return;
+        };
+        self.cancelled_popup_actions.insert(pending.action_id);
+        self.machine_login
+            .take_if(|login| !login.started() && login.action_id == Some(pending.action_id));
+        self.sched.mark_dirty(Instant::now());
     }
 
     /// `Outcome::Ran`: the popup terminal exists — attach it active, or
     /// park a persistent float hidden when its owner tab lost focus
     /// while the run was in flight.
-    pub(super) fn on_popup_spawned(&mut self, terminal: String, created_ms: u64) {
-        let Some(pending) = self.popup_pending.take() else {
+    pub(super) fn on_popup_spawned(
+        &mut self,
+        id: crate::operations::ActionId,
+        terminal: String,
+        created_ms: u64,
+    ) {
+        if self.cancelled_popup_actions.remove(&id) {
+            self.submit_action(Action::Kill {
+                terminal,
+                created_ms,
+                allow_gone: true,
+            });
+            return;
+        }
+        let Some(pending) = self.popup_pending.take_if(|p| p.action_id == id) else {
             return;
         };
         if pending.persistent {
@@ -288,8 +318,16 @@ impl App {
             }
             return;
         }
+        let is_machine_login = self
+            .machine_login
+            .as_ref()
+            .is_some_and(|login| login.action_id == Some(id));
         let mut pane = self.new_pane();
-        let area = self.popup_geometry_area(false);
+        let area = if is_machine_login {
+            self.float_area()
+        } else {
+            self.frame_area()
+        };
         if let Some(geometry) = resolve_popup_geometry(pending.width, pending.height, area) {
             popup_fit(&mut pane, geometry);
         }
@@ -300,10 +338,10 @@ impl App {
         pane.on_view(&self.view);
         // A machine login is not about the tab under it, so no tab switch
         // ends it. Asked before the login learns its terminal.
-        let owner_tab = (!self.shows_machine_login())
+        let owner_tab = (!is_machine_login)
             .then(|| self.projection.snapshot.focused_tab_id.clone())
             .flatten();
-        self.machine_login_started(&terminal);
+        self.machine_login_started(id, &terminal);
         self.popup = Some(PopupState {
             pane,
             terminal,

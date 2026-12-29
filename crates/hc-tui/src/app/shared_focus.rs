@@ -6,7 +6,7 @@ impl App {
     /// before shared-document consumption runs. Keeps the effect armed while a
     /// newly created terminal has not yet appeared in inventory.
     pub(super) fn apply_pending_local_effect(&mut self) {
-        if self.pending_actions > 0 {
+        if self.pending_layout_actions() > 0 {
             return;
         }
         let current_core = self
@@ -69,7 +69,7 @@ impl App {
     /// keeps its own independent focus while still synchronizing shared
     /// workspace, tab, split, order, and zoom structure.
     pub(super) fn follow_shared_focus(&mut self) {
-        if self.pending_actions > 0 {
+        if self.pending_layout_actions() > 0 {
             return;
         }
         let key = hc_proto::watch::DocKey {

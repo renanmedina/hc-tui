@@ -25,8 +25,10 @@ pub(super) struct Repaint {
 /// How a repaint wait resolved after a DATA chunk.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Release {
-    /// `?9001h/l` arrived — appearance restored before live bytes.
-    Marker,
+    /// `?9001h/l` arrived — appearance restored; the payload holds any
+    /// same-chunk live bytes that followed the marker so the caller can feed
+    /// them through `SyncOutput` instead of directly into the VT.
+    Marker(Vec<u8>),
     /// Still holding up to 7 tail bytes for a split marker.
     Waiting,
     /// The bounded fallback released without a marker; tail flushed.
@@ -146,9 +148,16 @@ impl Repaint {
             self.replay(vt, &bridge[..end]);
             self.end_replay(vt);
             let restored = restore(vt, &self.saved);
-            vt.feed(&bridge[end..]);
-            vt.feed(&bytes[prefix..]);
-            return restored.map(|()| Release::Marker);
+            let mut live_tail = Vec::with_capacity((bridge.len() - end) + (bytes.len() - prefix));
+            live_tail.extend_from_slice(&bridge[end..]);
+            live_tail.extend_from_slice(&bytes[prefix..]);
+            return match restored {
+                Ok(()) => Ok(Release::Marker(live_tail)),
+                Err(error) => {
+                    vt.feed(&live_tail);
+                    Err(error)
+                }
+            };
         }
         if bytes.len() <= 7 {
             let keep = bridge.len().saturating_sub(7);
@@ -161,8 +170,14 @@ impl Repaint {
             self.replay(vt, &bytes[..end]);
             self.end_replay(vt);
             let restored = restore(vt, &self.saved);
-            vt.feed(&bytes[end..]);
-            return restored.map(|()| Release::Marker);
+            let live_tail = bytes[end..].to_vec();
+            return match restored {
+                Ok(()) => Ok(Release::Marker(live_tail)),
+                Err(error) => {
+                    vt.feed(&live_tail);
+                    Err(error)
+                }
+            };
         }
         let keep = bytes.len() - 7;
         self.replay(vt, &bytes[..keep]);
@@ -188,7 +203,7 @@ mod tests {
             if ended == Release::Waiting {
                 assert_eq!(
                     paint.feed(&mut vt, &bytes[split..], now).unwrap(),
-                    Release::Marker
+                    Release::Marker(Vec::new())
                 );
             }
             let after = vt.frame(0).unwrap();
@@ -198,16 +213,18 @@ mod tests {
         let mut vt = Vt::new(80, 24, 0);
         vt.feed(b"\x1b[5 q\x1b]4;1;#345678\x07");
         let mut paint = Repaint::new(&mut vt, now).unwrap();
-        assert_eq!(
-            paint
-                .feed(
-                    &mut vt,
-                    b"\x18\x1b[!p\x1b[?9001l\x1b[0 q\x1b]104;1\x07",
-                    now
-                )
-                .unwrap(),
-            Release::Marker
-        );
+        let Release::Marker(tail) = paint
+            .feed(
+                &mut vt,
+                b"\x18\x1b[!p\x1b[?9001l\x1b[0 q\x1b]104;1\x07",
+                now,
+            )
+            .unwrap()
+        else {
+            panic!("expected Marker release");
+        };
+        assert_eq!(tail, b"\x1b[0 q\x1b]104;1\x07");
+        vt.feed(&tail);
         assert!(!vt.frame(0).unwrap().cursor.shape_overridden);
         assert_ne!(
             vt.frame(0).unwrap().colors.palette[1],
@@ -238,10 +255,11 @@ mod large_tests {
             Release::Waiting
         );
         assert!(paint.tail.len() <= 7);
-        assert_eq!(
-            paint.feed(&mut vt, &bytes[16384..], now).unwrap(),
-            Release::Marker
-        );
+        let Release::Marker(tail) = paint.feed(&mut vt, &bytes[16384..], now).unwrap() else {
+            panic!("expected Marker release");
+        };
+        assert_eq!(tail, b"\x1b[0 q\x1b]104\x07");
+        vt.feed(&tail);
         let frame = vt.frame(0).unwrap();
         assert!(!frame.cursor.shape_overridden);
         assert_ne!(
@@ -299,7 +317,7 @@ mod error_tests {
             paint
                 .feed(&mut vt, b"\x1b[H\x1b[2Jfresh screen\x1b[?9001l", now)
                 .unwrap(),
-            Release::Marker
+            Release::Marker(Vec::new())
         );
         assert!(vt.viewport_hyperlinks(40, 4).unwrap().is_empty());
 
@@ -317,7 +335,7 @@ mod error_tests {
             paint
                 .feed(&mut vt, b"\x1b[H\x1b[2Jsecond screen\x1b[?9001l", now)
                 .unwrap(),
-            Release::Marker
+            Release::Marker(Vec::new())
         );
         assert!(vt.viewport_hyperlinks(40, 4).unwrap().is_empty());
     }

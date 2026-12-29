@@ -59,7 +59,23 @@ pub fn load_live(path: &Path) -> Result<LoadedConfig, Vec<String>> {
     section!(experimental, "experimental config");
     section!(terminal, "terminal config");
     section!(update, "update config");
-    diagnostics.extend(config.theme.diagnostics());
+    section!(advanced, "advanced config");
+    let is_invalid = |name: &str| invalid_sections.iter().any(|section| section == name);
+    if !is_invalid("theme") {
+        diagnostics.extend(config.theme.diagnostics());
+    }
+    if !is_invalid("keys") {
+        diagnostics.extend(config.remote_image_paste_key().err());
+    }
+    if !is_invalid("ui") {
+        diagnostics.extend(crate::config::tab_bar::tab_bar_right_diagnostics(
+            &config.ui.tab_bar_right,
+        ));
+        diagnostics.extend(config.invalid_file_link_opener_diagnostic());
+        diagnostics.extend(crate::config::window_title::window_title_diagnostics(
+            &config.ui.window_title,
+        ));
+    }
     Ok(LoadedConfig {
         config,
         diagnostics,

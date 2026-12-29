@@ -140,24 +140,26 @@ impl App {
     /// `rename_workspace` on the focused workspace.
     pub(super) fn rename_workspace(&mut self) {
         if let Some(id) = self.projection.snapshot.focused_workspace_id.clone() {
-            self.rename_workspace_for(&id);
+            let endpoint = self.projection.active_endpoint_id.clone();
+            self.rename_workspace_for(&endpoint, &id);
         }
     }
 
-    /// The workspace context-menu rename targets an explicit workspace; the
-    /// label persists as the owned document's adoption for that space.
-    pub(super) fn rename_workspace_for(&mut self, workspace_id: &str) {
+    /// The workspace context-menu rename targets an explicit workspace within
+    /// its owning endpoint; the label persists as the owned document's
+    /// adoption for that machine/space pair.
+    pub(super) fn rename_workspace_for(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        workspace_id: &str,
+    ) {
         let Some(workspace) = self
-            .projection
-            .endpoints
-            .iter()
-            .filter_map(|e| e.snapshot.as_deref())
-            .flat_map(|s| &s.workspaces)
-            .find(|w| w.workspace_id == workspace_id)
+            .endpoint_snapshot(endpoint_id)
+            .and_then(|s| s.workspaces.iter().find(|w| w.workspace_id == workspace_id))
         else {
             return;
         };
-        let machine = self.workspace_machine(workspace_id);
+        let machine = self.workspace_machine_in(Some(endpoint_id), workspace_id);
         let raw_space = workspace_id
             .strip_prefix("space:")
             .and_then(|t| t.split_once(':'))
@@ -421,6 +423,9 @@ impl App {
     }
     pub(super) fn dialog_mouse(&mut self, mouse: input::MouseInput) {
         if mouse.kind != input::MouseEventKind::Down(input::MouseButton::Left) {
+            return;
+        }
+        if self.dialog_hits.area.is_empty() {
             return;
         }
         let pos = ratatui::layout::Position::new(mouse.col, mouse.row);

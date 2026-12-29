@@ -329,8 +329,7 @@ impl Watcher {
     }
 
     /// Like [`with_openers`](Self::with_openers), attaching a [`CorePin`] so
-    /// tests can deterministically verify terminal post-drift parking.
-    #[doc(hidden)]
+    /// the watcher parks permanently once a pinned core identity drifts.
     pub fn with_openers_and_pin(
         rpc: OpenRpc,
         sub: OpenSub,

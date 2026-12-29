@@ -127,7 +127,7 @@ impl Vt {
         }
         ok(result)?;
 
-        let text = if out_len == 0 {
+        let text = if out_len == 0 || out_ptr.is_null() {
             String::new()
         } else {
             let bytes = unsafe { slice::from_raw_parts(out_ptr.cast_const(), out_len) };

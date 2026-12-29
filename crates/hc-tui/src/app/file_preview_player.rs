@@ -23,6 +23,7 @@ pub(crate) struct PlaybackRequest {
 /// Non-blocking liveness status returned by an active [`AudioPlayerHandle`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PlaybackPoll {
+    Starting,
     Running,
     Finished,
     Failed(String),
@@ -32,6 +33,11 @@ pub(crate) enum PlaybackPoll {
 pub(crate) trait AudioPlayerHandle: Send {
     fn poll_status(&mut self) -> PlaybackPoll;
     fn stop(&mut self);
+    /// Wall-clock instant when audio output actually started (published by the
+    /// async host worker after backend preparation succeeds).
+    fn started_at(&self) -> Option<Instant> {
+        None
+    }
 }
 
 /// Injectable playback spawner hook (production uses host tools; tests use stubs).
@@ -78,8 +84,11 @@ impl AudioPreviewState {
     }
 
     pub(crate) fn position_ms(&self, now: Instant) -> u64 {
+        let started = self
+            .started_at
+            .or_else(|| self.handle.as_ref().and_then(|h| h.started_at()));
         let pos = if self.playing
-            && let Some(started) = self.started_at
+            && let Some(started) = started
         {
             self.base_position_ms
                 .saturating_add(now.saturating_duration_since(started).as_millis() as u64)
@@ -111,11 +120,17 @@ impl AudioPreviewState {
             start_ms: self.base_position_ms,
         };
         match spawner(req) {
-            Ok(handle) => {
+            Ok(mut handle) => {
+                let starting = matches!(handle.poll_status(), PlaybackPoll::Starting);
+                let started_at = if starting {
+                    None
+                } else {
+                    Some(handle.started_at().unwrap_or(now))
+                };
                 self.handle = Some(handle);
                 self.playing = true;
                 self.finished = false;
-                self.started_at = Some(now);
+                self.started_at = started_at;
                 self.next_tick = Some(now + AUDIO_TICK_INTERVAL);
                 self.playback_error = None;
             }
@@ -200,7 +215,19 @@ impl AudioPreviewState {
             .map(|h| h.poll_status())
             .unwrap_or(PlaybackPoll::Finished);
         match status {
+            PlaybackPoll::Starting => {
+                self.next_tick = Some(now + AUDIO_TICK_INTERVAL);
+                true
+            }
             PlaybackPoll::Running => {
+                if self.started_at.is_none() {
+                    let started = self
+                        .handle
+                        .as_ref()
+                        .and_then(|h| h.started_at())
+                        .unwrap_or(now);
+                    self.started_at = Some(started);
+                }
                 self.next_tick = Some(now + AUDIO_TICK_INTERVAL);
                 true
             }
@@ -248,6 +275,12 @@ pub(crate) fn default_audio_player_spawner() -> AudioPlayerSpawner {
     {
         Arc::new(super::file_preview_player_host::spawn_host_audio_player)
     }
+}
+
+/// Performs bounded shutdown of the production host audio worker (if started),
+/// stopping any active playback and waiting briefly for cleanup/reaping.
+pub(crate) fn shutdown_host_audio_worker() {
+    super::file_preview_player_host::shutdown_host_audio_worker();
 }
 
 pub(super) struct FinishedHandle;

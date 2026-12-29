@@ -53,7 +53,7 @@ async fn answer_get(core: &mut testcore::FakeCore, terminal: &str, created_ms: u
 
 #[rustfmt::skip]
 async fn result_of(store: &mut Store) -> Result<Outcome, String> {
-    tokio::time::timeout(testcore::DEADLINE, store.results.recv()).await.unwrap().unwrap()
+    tokio::time::timeout(testcore::DEADLINE, store.results.recv()).await.unwrap().unwrap().result
 }
 
 #[rustfmt::skip]

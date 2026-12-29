@@ -7,12 +7,12 @@
 //!
 //! [`AttachConn`]: crate::client::AttachConn
 
-use super::{Client, Error, check_core_pin_drifted, lock};
+use super::single_flight::SingleFlight;
+use super::{Client, Error, check_core_pin_drifted};
 use crate::endpoint::{CorePin, Endpoint};
 use crate::watch::{BoxFuture, OpenRpc};
 use std::ffi::OsString;
-use std::sync::{Arc, Mutex};
-use tokio::sync::OnceCell;
+use std::sync::Arc;
 
 /// Where the shared client's transport comes from.
 enum Connect {
@@ -29,82 +29,17 @@ enum Connect {
     },
 }
 
-/// Produces one fully negotiated client — called again only after the
-/// shared wire died.
-type Opener = Arc<dyn Fn() -> BoxFuture<Result<Client, Error>> + Send + Sync>;
-
-/// Single-flight connect state: `Connecting` keeps one `OnceCell` so
-/// every concurrent call waits on the same in-flight connect.
-enum Stage {
-    Empty,
-    Connecting(Arc<OnceCell<Client>>),
-    Live(Client),
-}
-
-struct Inner {
-    connect: Connect,
-    slot: Mutex<Stage>,
-}
-
-impl Inner {
+impl Connect {
     fn core_pin(&self) -> Option<&CorePin> {
-        match &self.connect {
+        match self {
             Connect::Endpoint { endpoint, .. } => endpoint.core_pin(),
             Connect::Injected { core_pin, .. } => core_pin.as_ref(),
         }
     }
 
-    /// The live shared client, or one freshly connected. A cached
-    /// client is reused while its wire lives — a per-call failure on
-    /// one consumer never spoils it for the others — and the `OnceCell`
-    /// makes a burst of concurrent calls share a single reconnect.
-    async fn client(&self) -> Result<Client, Error> {
-        let cell = {
-            let mut slot = lock(&self.slot);
-            if let Err(err) = check_core_pin_drifted(self.core_pin()) {
-                if matches!(&*slot, Stage::Live(_)) {
-                    *slot = Stage::Empty;
-                }
-                return Err(err);
-            }
-            match &*slot {
-                Stage::Live(client) if !client.is_closed() => return Ok(client.clone()),
-                Stage::Live(_) | Stage::Empty => {
-                    let cell = Arc::new(OnceCell::new());
-                    *slot = Stage::Connecting(Arc::clone(&cell));
-                    cell
-                }
-                Stage::Connecting(cell) => Arc::clone(cell),
-            }
-        };
-        match cell.get_or_try_init(|| self.open()).await {
-            Ok(client) => {
-                let mut slot = lock(&self.slot);
-                if let Err(err) = check_core_pin_drifted(self.core_pin()) {
-                    if matches!(&*slot, Stage::Connecting(c) if Arc::ptr_eq(c, &cell)) {
-                        *slot = Stage::Empty;
-                    }
-                    return Err(err);
-                }
-                if matches!(&*slot, Stage::Connecting(c) if Arc::ptr_eq(c, &cell)) {
-                    *slot = Stage::Live(client.clone());
-                }
-                Ok(client.clone())
-            }
-            Err(err) => {
-                let mut slot = lock(&self.slot);
-                if matches!(&*slot, Stage::Connecting(c) if Arc::ptr_eq(c, &cell)) {
-                    *slot = Stage::Empty;
-                }
-                Err(err)
-            }
-        }
-    }
-
-    /// One fresh connect.
     async fn open(&self) -> Result<Client, Error> {
         check_core_pin_drifted(self.core_pin())?;
-        match &self.connect {
+        match self {
             Connect::Endpoint {
                 endpoint,
                 ssh_program,
@@ -115,15 +50,28 @@ impl Inner {
     }
 }
 
+/// Produces one fully negotiated client — called again only after the
+/// shared wire died.
+type Opener = Arc<dyn Fn() -> BoxFuture<Result<Client, Error>> + Send + Sync>;
+
 /// The `OpenRpc` closure the registry hands out.
 fn opener(connect: Connect) -> OpenRpc {
-    let inner = Arc::new(Inner {
-        connect,
-        slot: Mutex::new(Stage::Empty),
-    });
+    let flight = Arc::new(SingleFlight::<Client, Error, Connect>::new(connect));
     Arc::new(move || {
-        let inner = Arc::clone(&inner);
-        Box::pin(async move { inner.client().await })
+        let flight = Arc::clone(&flight);
+        Box::pin(async move {
+            flight
+                .get_or_connect(
+                    |client| (!client.is_closed()).then(|| client.clone()),
+                    Clone::clone,
+                    |connect| check_core_pin_drifted(connect.core_pin()),
+                    |connect| async move { connect.open().await },
+                    Error::clone_for_fanout,
+                    || Error::Closed,
+                    drop,
+                )
+                .await
+        })
     })
 }
 

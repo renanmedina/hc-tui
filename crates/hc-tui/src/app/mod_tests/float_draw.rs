@@ -25,6 +25,9 @@ fn command_labeled(label: &str, persistent: bool) -> CustomCommandKeybind {
 fn pending(app: &mut App) {
     app.open_attach = Arc::new(|_| Box::pin(std::future::pending()));
     app.pane = pane::Pane::new(app.pane_tx.clone(), app.open_attach.clone());
+    if app.operations.is_none() {
+        app.set_operations(Arc::new(|| Box::pin(std::future::pending())));
+    }
 }
 
 fn float_term(
@@ -62,8 +65,12 @@ fn app_with_shown_float() -> App {
         command: "alt+f".into(),
     };
     app.run_custom_command(&command_labeled("alt+f", true));
-    assert!(app.popup_pending.is_some(), "the float run is armed");
-    app.on_popup_spawned("t9".into(), 7);
+    let id = app
+        .popup_pending
+        .as_ref()
+        .expect("the float run is armed")
+        .action_id;
+    app.on_popup_spawned(id, "t9".into(), 7);
     assert!(app.popup.is_some(), "the float shows");
     publish_with_float(&mut app, float_term("t9", &key.owner, "testprog", 7));
     app
@@ -310,8 +317,8 @@ async fn ephemeral_popups_keep_the_plain_frame() {
     pending(&mut app);
     app.reconcile_published_view();
     app.run_custom_command(&command_labeled("alt+h", false));
-    assert!(app.popup_pending.is_some());
-    app.on_popup_spawned("t9".into(), 7);
+    let id = app.popup_pending.as_ref().unwrap().action_id;
+    app.on_popup_spawned(id, "t9".into(), 7);
     let elev = app.shell.palette.elevation();
     let backend = draw_float(&mut app, 100, 30);
     let (x0, y0) = find_cell(&backend, "╭").expect("unified rounded corner");

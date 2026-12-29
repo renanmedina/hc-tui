@@ -288,7 +288,7 @@ fn is_known_extensionless(name: &str) -> bool {
     )
 }
 
-fn has_known_bare_extension(name: &str) -> bool {
+pub(super) fn has_known_bare_extension(name: &str) -> bool {
     let Some((stem, ext)) = name.rsplit_once('.') else {
         return false;
     };

@@ -9,7 +9,6 @@
 //! terminal call — so every row is resolved and copied inside one call.
 
 use std::mem;
-use std::ptr;
 
 use crate::data::Wide;
 use crate::ffi;
@@ -96,6 +95,7 @@ impl Vt {
         let end_row_exclusive = end_row_exclusive.min(total_rows).max(start_row);
         let (cols, _) = self.size()?;
         let mut rows = Vec::with_capacity(end_row_exclusive.saturating_sub(start_row));
+        let mut scratch = Vec::with_capacity(8);
         for y in start_row..end_row_exclusive {
             let Some(y) = u32::try_from(y).ok() else {
                 break;
@@ -105,9 +105,11 @@ impl Vt {
             let mut cells = Vec::with_capacity(usize::from(cols));
             for x in 0..cols {
                 grid_ref.x = x;
+                let wide = grid_ref_wide(&grid_ref)?;
+                grid_ref_graphemes_into(&grid_ref, &mut scratch)?;
                 cells.push(ScreenTextCell {
-                    wide: grid_ref_wide(&grid_ref)?,
-                    graphemes: grid_ref_graphemes(&grid_ref)?,
+                    wide,
+                    graphemes: scratch.clone(),
                 });
             }
             rows.push(ScreenTextRow {
@@ -141,7 +143,7 @@ impl Vt {
         }
 
         let mut rev_lines: Vec<String> = Vec::new();
-        let mut scratch: Vec<u32> = Vec::new();
+        let mut scratch: Vec<u32> = Vec::with_capacity(8);
         let mut used_bytes: usize = 0;
         let mut seen_non_empty = false;
         let mut truncated = false;
@@ -232,7 +234,10 @@ impl Vt {
         }
 
         let header_cost = SCROLLBACK_TRUNCATION_HEADER.len() + 1;
-        let include_header = truncated && max_bytes >= header_cost;
+        // Include the header only when the budget can fit the header line plus
+        // at least one line terminator (`header_cost + 1`), keeping total
+        // exported bytes strictly within `max_bytes`.
+        let include_header = truncated && max_bytes > header_cost;
         if include_header {
             while rev_lines.len() > 1 && used_bytes.saturating_add(header_cost) > max_bytes {
                 if let Some(dropped) = rev_lines.pop() {
@@ -318,15 +323,19 @@ pub(crate) fn grid_ref_graphemes(grid_ref: &ffi::GridRef) -> Result<Vec<u32>, Er
 }
 
 fn grid_ref_graphemes_into(grid_ref: &ffi::GridRef, buffer: &mut Vec<u32>) -> Result<(), Error> {
-    buffer.clear();
+    let initial_cap = buffer.capacity().max(8);
+    buffer.resize(initial_cap, 0);
     let mut required = 0usize;
-    let result =
-        unsafe { ffi::ghostty_grid_ref_graphemes(grid_ref, ptr::null_mut(), 0, &mut required) };
-    if result != ffi::OUT_OF_SPACE {
-        ok(result)?;
-    }
-    if required == 0 {
+    let result = unsafe {
+        ffi::ghostty_grid_ref_graphemes(grid_ref, buffer.as_mut_ptr(), buffer.len(), &mut required)
+    };
+    if result == ffi::SUCCESS {
+        buffer.truncate(required);
         return Ok(());
+    }
+    if result != ffi::OUT_OF_SPACE {
+        buffer.clear();
+        return Err(Error::Ghostty(result));
     }
     buffer.resize(required, 0);
     unsafe {
@@ -514,5 +523,38 @@ mod tests {
         assert_eq!(snap.text, "alt-only-content\n");
         assert!(!snap.text.contains("main-line-1"));
         assert_eq!(snap.last_non_empty_line, Some(1));
+    }
+
+    #[test]
+    fn export_scrollback_tail_never_exceeds_max_bytes_near_header_boundary() {
+        let mut vt = Vt::new(40, 4, 65536);
+        for i in 0..10 {
+            vt.feed(format!("payload-line-{i:02}-abcdefghij\r\n").as_bytes());
+        }
+        let header_cost = SCROLLBACK_TRUNCATION_HEADER.len() + 1;
+        for max_bytes in 0..=(header_cost + 24) {
+            let snap = vt.export_scrollback_tail(max_bytes).unwrap();
+            assert!(
+                snap.text.len() <= max_bytes,
+                "max_bytes={max_bytes} (header_cost={header_cost}) produced {} bytes: {:?}",
+                snap.text.len(),
+                snap.text
+            );
+        }
+    }
+
+    #[test]
+    fn screen_text_handles_grapheme_clusters_exceeding_initial_scratch() {
+        let mut vt = Vt::new(10, 2, 1024);
+        // Base char + 10 combining acute accents = 11 codepoints (> initial 8).
+        let mut cluster = String::from("e");
+        for _ in 0..10 {
+            cluster.push('\u{0301}');
+        }
+        vt.feed(cluster.as_bytes());
+        let rows = vt.screen_text_rows_range(0, 1).unwrap();
+        assert_eq!(rows[0].cells[0].graphemes.len(), 11);
+        let snap = vt.export_scrollback_tail(1024).unwrap();
+        assert_eq!(snap.text, format!("{cluster}\n"));
     }
 }

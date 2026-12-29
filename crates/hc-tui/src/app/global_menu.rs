@@ -103,6 +103,11 @@ impl App {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                if self.hit_map.global_menu_rows.is_empty()
+                    && self.hit_map.global_launcher.is_empty()
+                {
+                    return;
+                }
                 if contains(self.hit_map.global_launcher, point) {
                     self.toggle_global_menu();
                 } else if let Some(index) = row_hit {

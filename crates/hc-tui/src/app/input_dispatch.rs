@@ -27,10 +27,11 @@ impl App {
                 // The rows a drag was measured on are gone.
                 self.end_presses();
                 self.sizing.authorize_local_geometry();
-                // Last frame's overlay hit rectangles no longer match
-                // the screen: the next draw rebuilds them, and a stale
-                // "confirmation visible" never confirms a deletion.
-                self.worktree_hits = Default::default();
+                // Last frame's shell and overlay hit rectangles no longer
+                // match the screen: clear every cached hit map until the next
+                // draw rebuilds them, so stale geometry never mis-clicks or
+                // confirms a deletion.
+                self.clear_hit_caches();
                 self.popup_resize();
                 self.pending_mode_reassert = true;
                 if let Some(geometry) = crate::mouse_geometry::HostGeometry::current() {
@@ -72,68 +73,17 @@ impl App {
                 // single dropped image path on remote-capable targets;
                 // anything else stays text exactly as before.
                 if !self.try_image_paste_bridge(&text) {
-                    // The reference's Paste arm: an open copy-mode search
-                    // prompt takes the text first, and a popup selection
-                    // clears on the same event.
+                    // The reference's Paste arm: a popup selection clears on
+                    // paste, and routing follows the single OverlayPlan order.
                     self.clear_popup_selection();
                     let lossy = String::from_utf8_lossy(&text);
-                    if self.insert_copy_search_text(&lossy) || self.insert_dialog_text(&lossy) {
-                        // The copy search prompt or dialog consumed it.
-                    } else if self.insert_worktree_text(&lossy) {
-                        // The worktree overlay's focused editor consumed it.
-                    } else if self.insert_file_preview_text(&lossy) {
-                        // The file preview overlay consumed paste (search or swallow).
-                    } else if self.help {
-                        if self.help_state.search_focused && self.help_state.query.insert(&lossy) {
-                            self.help_state.scroll = 0;
-                        }
-                    } else if let Some(navigator) = self.navigator.as_mut() {
-                        // `insert_overlay_text`: the focused search takes
-                        // paste as query text; unfocused, the overlay eats it.
-                        if navigator.search_focused && navigator.query.insert(&lossy) {
-                            navigator.filter = None;
-                            navigator.selected = None;
-                        }
-                    } else if self.overlay_eats_text() {
-                        // Non-text modal overlays eat paste while open.
-                    } else if self.popup_paste(&text) {
-                        // The popup terminal owns paste while open.
-                    } else if self.peek.is_some() {
-                        // Peek is observe-only — eat it.
-                    } else if self.mode == Mode::Normal && !self.prefix.armed() {
-                        self.reset_displayed_scroll();
-                        self.pane.paste(&text);
-                    }
+                    self.dispatch_text_or_paste(&lossy, Some(&text));
                 }
             }
             UiEvent::Key(key) => self.on_key(key, width),
             UiEvent::Text(text) => {
                 // IME/commit text: bytes only, never a UI binding.
-                if self.insert_copy_search_text(&text) || self.insert_dialog_text(&text) {
-                    // The copy search prompt or dialog consumed it.
-                } else if self.insert_worktree_text(&text) {
-                    // The worktree overlay's focused editor consumed it.
-                } else if self.insert_file_preview_text(&text) {
-                    // The file preview overlay consumed IME text (search or swallow).
-                } else if self.help {
-                    if self.help_state.search_focused && self.help_state.query.insert(&text) {
-                        self.help_state.scroll = 0;
-                    }
-                } else if let Some(navigator) = self.navigator.as_mut() {
-                    if navigator.search_focused && navigator.query.insert(&text) {
-                        navigator.filter = None;
-                        navigator.selected = None;
-                    }
-                } else if self.overlay_eats_text() {
-                    // Non-text modal overlays eat IME text while open.
-                } else if self.popup_text(text.clone().into_bytes()) {
-                    // The popup terminal owns IME text while open.
-                } else if self.peek.is_some() {
-                    // Peek is observe-only — eat it.
-                } else if self.mode == Mode::Normal && !self.prefix.armed() {
-                    self.reset_displayed_scroll();
-                    self.pane.input_encoded(text.into_bytes());
-                }
+                self.dispatch_text_or_paste(&text, None);
             }
             UiEvent::Mouse(mouse) => {
                 dirty = self.on_host_mouse(mouse) == pane_mouse::MouseOutcome::Changed;
@@ -152,17 +102,86 @@ impl App {
         dirty || self.focused != before || self.mode != mode_before
     }
 
-    /// Overlays with no text field that sit over the pane (when no popup
-    /// terminal is on top) and must swallow paste and IME/committed text
-    /// rather than leaking it to the pane behind.
-    fn overlay_eats_text(&self) -> bool {
-        self.settings.is_some()
-            || self.update_modal.is_some()
-            || (self.popup.is_none()
-                && (self.popup_pending.is_some()
-                    || self.machines.is_some()
-                    || self.menu.is_some()
-                    || self.global_menu.is_some()))
+    /// Clears every cached screen hit map after a resize so pointer events
+    /// arriving before the next frame never click stale coordinates.
+    pub(super) fn clear_hit_caches(&mut self) {
+        self.hit_map = ShellHitMap::default();
+        self.dialog_hits = Default::default();
+        self.worktree_hits = Default::default();
+        self.help_hits = Default::default();
+        self.navigator_hits = Default::default();
+        self.settings_hits = Default::default();
+        self.file_preview_hits = Default::default();
+        self.file_preview_scroll_grab = None;
+        self.help_scroll_grab = None;
+        self.update_toast_hit = ratatui::layout::Rect::default();
+        self.take_control_hit = ratatui::layout::Rect::default();
+        self.notification_hit = ratatui::layout::Rect::default();
+        if let Some(modal) = self.update_modal.as_mut() {
+            modal.render = Default::default();
+        }
+    }
+
+    /// Routes bracketed paste (`raw_paste = Some(bytes)`) or IME committed text
+    /// (`raw_paste = None`) according to [`super::overlay::OverlayPlan`].
+    fn dispatch_text_or_paste(&mut self, text: &str, raw_paste: Option<&[u8]>) {
+        use super::overlay::{OverlayKind, OverlayPlan};
+        match OverlayPlan::from_app(self).topmost {
+            Some(OverlayKind::FilePreview) => {
+                let _ = self.insert_file_preview_text(text);
+            }
+            Some(OverlayKind::Popup) => match raw_paste {
+                Some(bytes) => {
+                    let _ = self.popup_paste(bytes);
+                }
+                None => {
+                    let _ = self.popup_text(text.as_bytes().to_vec());
+                }
+            },
+            Some(OverlayKind::Dialog) => {
+                let _ = self.insert_dialog_text(text);
+            }
+            Some(OverlayKind::Worktree) => {
+                let _ = self.insert_worktree_text(text);
+            }
+            Some(OverlayKind::Help) => {
+                if self.help_state.search_focused && self.help_state.query.insert(text) {
+                    self.help_state.scroll = 0;
+                }
+            }
+            Some(OverlayKind::Navigator) => {
+                if let Some(navigator) = self.navigator.as_mut()
+                    && navigator.search_focused
+                    && navigator.query.insert(text)
+                {
+                    navigator.filter = None;
+                    navigator.selected = None;
+                }
+            }
+            Some(
+                OverlayKind::PopupPending
+                | OverlayKind::Peek
+                | OverlayKind::GlobalMenu
+                | OverlayKind::ContextMenu
+                | OverlayKind::Machines
+                | OverlayKind::UpdateModal
+                | OverlayKind::Settings,
+            ) => {
+                // Non-text modal/observe-only overlays swallow paste and IME text.
+            }
+            None => {
+                if self.insert_copy_search_text(text) {
+                    return;
+                }
+                if self.mode == Mode::Normal && !self.prefix.armed() {
+                    self.reset_displayed_scroll();
+                    match raw_paste {
+                        Some(bytes) => self.pane.paste(bytes),
+                        None => self.pane.input_encoded(text.as_bytes().to_vec()),
+                    }
+                }
+            }
+        }
     }
 
     /// Derived from herdr src/client/shell/input.rs `host_text_commit`
@@ -171,16 +190,11 @@ impl App {
     /// as text, never as invented key reports. A legacy host keeps
     /// only non-ASCII text on this route; non-ASCII has no key.
     pub(super) fn host_text_commit(&self, key: &input::TerminalKey) -> Option<String> {
+        let plan = super::overlay::OverlayPlan::from_app(self);
         if !self.host_reports_all_keys
             || key.input.action != hc_vt::Action::Press
             || self.mode != Mode::Normal
-            || self.help
-            || self.file_preview.is_some()
-            || self.dialog.is_some()
-            || self.worktree.is_some()
-            || self.navigator.is_some()
-            || self.overlay_eats_text()
-            || (self.popup.is_none() && self.peek.is_some())
+            || !plan.allows_terminal_text_commit()
         {
             return None;
         }

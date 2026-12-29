@@ -56,6 +56,7 @@ async fn rename_space_writes_the_adoption_name_through_cas() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .unwrap()
         .unwrap_written();
     assert_eq!(written.version, 4);
@@ -92,6 +93,7 @@ async fn rename_space_records_an_adoption_for_a_cwd_workspace() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .unwrap()
         .unwrap_written();
     server.await.unwrap();
@@ -178,6 +180,7 @@ async fn workspace_creation_runs_a_kept_labelled_terminal_and_records_its_adopti
         .await
         .unwrap()
         .unwrap()
+        .result
         .unwrap()
         .unwrap_written();
     assert_eq!(written.version, 1);
@@ -199,13 +202,32 @@ async fn workspace_close_kills_each_member_and_persists_after_every_kill() {
             .await;
         let mut written = serde_json::Value::Null;
         let mut version = 0u64;
-        for (terminal, created_ms) in [("t1", 1u64), ("t2", 2u64)] {
-            let get = next(&mut core, "terminal.get").await;
-            assert_eq!(get["params"]["terminal"], terminal);
+        let record_for = |terminal: &str, created_ms: u64| {
             let mut record = testcore::minimal_terminal();
             record["address"] = json!(terminal);
             record["created_ms"] = json!(created_ms);
             record["labels"] = json!({"herdr.space":"work","herdr.tab":"tab"});
+            record
+        };
+        // Pre-validation pass verifies every target before any kill (fetching
+        // herdr-app once per machine).
+        for (i, (terminal, created_ms)) in [("t1", 1u64), ("t2", 2u64)].into_iter().enumerate() {
+            let get = next(&mut core, "terminal.get").await;
+            assert_eq!(get["params"]["terminal"], terminal);
+            core.reply(&get["id"], record_for(terminal, created_ms))
+                .await;
+            if i == 0 {
+                let foreign = core.read_request().await;
+                assert_eq!(foreign["method"], "doc.get");
+                assert_eq!(foreign["params"]["name"], "herdr-app");
+                core.reply(&foreign["id"], json!({"value":null,"version":0}))
+                    .await;
+            }
+        }
+        for (terminal, created_ms) in [("t1", 1u64), ("t2", 2u64)] {
+            let record = record_for(terminal, created_ms);
+            let get = next(&mut core, "terminal.get").await;
+            assert_eq!(get["params"]["terminal"], terminal);
             core.reply(&get["id"], record.clone()).await;
             let foreign = core.read_request().await;
             assert_eq!(foreign["method"], "doc.get");
@@ -238,11 +260,203 @@ async fn workspace_close_kills_each_member_and_persists_after_every_kill() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .unwrap()
         .unwrap_written();
     assert_eq!(written.version, 2);
     assert_eq!(written.document.closed.len(), 2);
     assert_eq!(written.document.focus.as_deref(), Some("t3"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn close_prevalidates_all_targets_before_killing_the_first() {
+    let (mut store, mut core) = store();
+    let membership = || ("space:4:work".into(), "space:4:work/tab:3:tab".into());
+    let server = tokio::spawn(async move {
+        hello(
+            &mut core,
+            &["doc.get", "doc.set", "terminal.get", "terminal.kill"],
+        )
+        .await;
+        let read = next(&mut core, "doc.get").await;
+        core.reply(&read["id"], json!({"value":null,"version":0}))
+            .await;
+
+        // First target is valid.
+        let get1 = next(&mut core, "terminal.get").await;
+        assert_eq!(get1["params"]["terminal"], "t1");
+        let mut t1 = testcore::minimal_terminal();
+        t1["address"] = json!("t1");
+        t1["created_ms"] = json!(1);
+        t1["labels"] = json!({"herdr.space":"work","herdr.tab":"tab"});
+        core.reply(&get1["id"], t1).await;
+        let foreign = core.read_request().await;
+        assert_eq!(foreign["method"], "doc.get");
+        assert_eq!(foreign["params"]["name"], "herdr-app");
+        core.reply(&foreign["id"], json!({"value":null,"version":0}))
+            .await;
+
+        // Second target was replaced — action must fail without killing t1.
+        let get2 = next(&mut core, "terminal.get").await;
+        assert_eq!(get2["params"]["terminal"], "t2");
+        let mut t2 = testcore::minimal_terminal();
+        t2["address"] = json!("t2");
+        t2["created_ms"] = json!(99);
+        t2["labels"] = json!({"herdr.space":"work","herdr.tab":"tab"});
+        core.reply(&get2["id"], t2).await;
+
+        assert!(
+            core.try_read_frame().await.is_none(),
+            "no terminal.kill may be sent when any close target fails pre-validation"
+        );
+    });
+    store
+        .submit(request(Action::Close {
+            terminals: vec![("t1".into(), 1), ("t2".into(), 2)],
+            memberships: BTreeMap::from([("t1".into(), membership()), ("t2".into(), membership())]),
+            fallback: BTreeMap::new(),
+            next: None,
+        }))
+        .unwrap();
+    let err = tokio::time::timeout(testcore::DEADLINE, store.results.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .result
+        .err()
+        .unwrap();
+    assert!(err.contains("replaced"), "{err}");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn group_close_revalidates_first_target_after_multi_target_preflight() {
+    let (mut store, mut core) = store();
+    let membership = || ("space:4:work".into(), "space:4:work/tab:3:tab".into());
+    let server = tokio::spawn(async move {
+        hello(
+            &mut core,
+            &["doc.get", "doc.set", "terminal.get", "terminal.kill"],
+        )
+        .await;
+        let read = next(&mut core, "doc.get").await;
+        core.reply(&read["id"], json!({"value":null,"version":0}))
+            .await;
+
+        let record_for = |terminal: &str, created_ms: u64| {
+            let mut record = testcore::minimal_terminal();
+            record["address"] = json!(terminal);
+            record["created_ms"] = json!(created_ms);
+            record["labels"] = json!({"herdr.space":"work","herdr.tab":"tab"});
+            record
+        };
+
+        // Preflight validates t1 (valid) and t2 (valid).
+        let get1 = next(&mut core, "terminal.get").await;
+        assert_eq!(get1["params"]["terminal"], "t1");
+        core.reply(&get1["id"], record_for("t1", 1)).await;
+        let foreign = core.read_request().await;
+        assert_eq!(foreign["params"]["name"], "herdr-app");
+        core.reply(&foreign["id"], json!({"value":null,"version":0}))
+            .await;
+
+        let get2 = next(&mut core, "terminal.get").await;
+        assert_eq!(get2["params"]["terminal"], "t2");
+        core.reply(&get2["id"], record_for("t2", 2)).await;
+
+        // While preflight ran for t2, t1 exited and a replacement started at t1.
+        // Revalidation of index 0 MUST catch this before issuing terminal.kill.
+        let recheck1 = next(&mut core, "terminal.get").await;
+        assert_eq!(recheck1["params"]["terminal"], "t1");
+        core.reply(&recheck1["id"], record_for("t1", 99)).await;
+
+        assert!(
+            core.try_read_frame().await.is_none(),
+            "replacement at index 0 must never be killed"
+        );
+    });
+    store
+        .submit(request(Action::Close {
+            terminals: vec![("t1".into(), 1), ("t2".into(), 2)],
+            memberships: BTreeMap::from([("t1".into(), membership()), ("t2".into(), membership())]),
+            fallback: BTreeMap::new(),
+            next: None,
+        }))
+        .unwrap();
+    let err = tokio::time::timeout(testcore::DEADLINE, store.results.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .result
+        .err()
+        .unwrap();
+    assert!(err.contains("replaced"), "{err}");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn group_close_revalidates_membership_before_killing_each_target() {
+    let (mut store, mut core) = store();
+    let membership = || ("space:4:work".into(), "space:4:work/tab:3:tab".into());
+    let server = tokio::spawn(async move {
+        hello(
+            &mut core,
+            &["doc.get", "doc.set", "terminal.get", "terminal.kill"],
+        )
+        .await;
+        let read = next(&mut core, "doc.get").await;
+        core.reply(&read["id"], json!({"value":null,"version":0}))
+            .await;
+
+        let record_for = |terminal: &str, created_ms: u64, space: &str| {
+            let mut record = testcore::minimal_terminal();
+            record["address"] = json!(terminal);
+            record["created_ms"] = json!(created_ms);
+            record["labels"] = json!({"herdr.space":space,"herdr.tab":"tab"});
+            record
+        };
+
+        // Preflight passes for both targets in `work`.
+        let get1 = next(&mut core, "terminal.get").await;
+        core.reply(&get1["id"], record_for("t1", 1, "work")).await;
+        let foreign = core.read_request().await;
+        assert_eq!(foreign["params"]["name"], "herdr-app");
+        core.reply(&foreign["id"], json!({"value":null,"version":0}))
+            .await;
+        let get2 = next(&mut core, "terminal.get").await;
+        core.reply(&get2["id"], record_for("t2", 2, "work")).await;
+
+        // Immediately before killing t1, its membership moved to `other`.
+        let recheck1 = next(&mut core, "terminal.get").await;
+        core.reply(&recheck1["id"], record_for("t1", 1, "other"))
+            .await;
+        let foreign2 = core.read_request().await;
+        assert_eq!(foreign2["params"]["name"], "herdr-app");
+        core.reply(&foreign2["id"], json!({"value":null,"version":0}))
+            .await;
+
+        assert!(
+            core.try_read_frame().await.is_none(),
+            "moved target must never be killed"
+        );
+    });
+    store
+        .submit(request(Action::Close {
+            terminals: vec![("t1".into(), 1), ("t2".into(), 2)],
+            memberships: BTreeMap::from([("t1".into(), membership()), ("t2".into(), membership())]),
+            fallback: BTreeMap::new(),
+            next: None,
+        }))
+        .unwrap();
+    let err = tokio::time::timeout(testcore::DEADLINE, store.results.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .result
+        .err()
+        .unwrap();
+    assert!(err.contains("moved"), "{err}");
     server.await.unwrap();
 }
 
@@ -298,6 +512,7 @@ async fn close_removes_the_record_after_kill_when_rm_is_offered() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .unwrap()
         .unwrap_written();
     server.await.unwrap();
@@ -329,7 +544,8 @@ async fn kill_removes_the_record_and_tolerates_rm_not_found() {
     let out = tokio::time::timeout(testcore::DEADLINE, store.results.recv())
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .result;
     assert!(matches!(out.unwrap(), Outcome::Done));
     server.await.unwrap();
 }
@@ -358,7 +574,58 @@ async fn kill_allow_gone_accepts_an_already_removed_terminal() {
     let out = tokio::time::timeout(testcore::DEADLINE, store.results.recv())
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .result;
     assert!(matches!(out.unwrap(), Outcome::Done));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn edit_scrollback_cleans_up_temp_file_on_definitive_run_refusal() {
+    let (mut store, mut core) = store();
+    let server = tokio::spawn(async move {
+        hello(&mut core, &["machine.exec", "terminal.run"]).await;
+        let write = next(&mut core, "machine.exec").await;
+        let temp_path = "/tmp/hc-scrollback.test123/scrollback.txt";
+        core.reply(
+            &write["id"],
+            json!({
+                "code": 0,
+                "stdout": crate::selection::base64_encode(format!("{temp_path}\n").as_bytes()),
+                "stderr": "",
+                "timed_out": false,
+            }),
+        )
+        .await;
+        let run = next(&mut core, "terminal.run").await;
+        reply_error(&mut core, &run, "permission_denied").await;
+        // Definitive pre-spawn refusal must trigger cleanup of the temp snapshot.
+        let cleanup = next(&mut core, "machine.exec").await;
+        assert_eq!(cleanup["params"]["argv"][4], temp_path);
+        core.reply(
+            &cleanup["id"],
+            json!({"code": 0, "stdout": "", "stderr": "", "timed_out": false}),
+        )
+        .await;
+    });
+    store
+        .submit(request(Action::EditScrollback {
+            content: b"scrollback line\n".to_vec(),
+            line: Some(1),
+            cwd: None,
+            machine: None,
+            env: BTreeMap::new(),
+            size: None,
+            display: None,
+        }))
+        .unwrap();
+    let err = tokio::time::timeout(testcore::DEADLINE, store.results.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .result
+        .err()
+        .unwrap();
+    assert!(err.contains("Scrollback editor popup failed"), "{err}");
     server.await.unwrap();
 }

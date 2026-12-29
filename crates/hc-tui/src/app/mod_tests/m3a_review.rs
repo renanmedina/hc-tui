@@ -55,7 +55,7 @@ async fn every_final_operation_result_reconciles_skipped_focus_without_another_p
         let mut app = app_with_spaces(&[("t1", "work"), ("t2", "work")]);
         pending(&mut app);
         app.focused = None;
-        app.pending_actions = 1;
+        app.register_test_action(crate::operations::ActionId(1), "id-host-a", true);
         app.view.documents_mut().insert(
             super::super::shared::key(),
             Arc::new(hc_proto::watch::Document {
@@ -64,7 +64,11 @@ async fn every_final_operation_result_reconciles_skipped_focus_without_another_p
                 ..Default::default()
             }),
         );
-        app.on_operation(Some(result));
+        app.on_operation(Some(crate::operations::Completion {
+            id: crate::operations::ActionId(1),
+            core: "id-host-a".into(),
+            result,
+        }));
         assert_eq!(app.focused.as_deref(), Some("t2"));
     }
 }
@@ -230,4 +234,383 @@ async fn a_core_replacement_retires_pending_tab_and_workspace_gestures() {
     assert!(app.tab_press.is_none());
     assert!(!app.tab_dragged);
     assert!(app.chrome_drag.is_none());
+}
+
+#[tokio::test]
+async fn close_workspace_scopes_to_target_endpoint_when_workspace_ids_collide() {
+    let mut local_t = crate::sidebar::fixture::term("t1");
+    local_t.pid = Some(1);
+    local_t.labels.insert("herdr.space".into(), "work".into());
+    local_t.labels.insert("herdr.tab".into(), "main".into());
+
+    let mut remote_t = crate::sidebar::fixture::term("box/r1");
+    remote_t.pid = Some(2);
+    remote_t.labels.insert("herdr.space".into(), "work".into());
+    remote_t.labels.insert("herdr.tab".into(), "main".into());
+
+    let mut app = app_with_terms(vec![local_t, remote_t]);
+    app.view.machines = Some(vec![crate::sidebar::fixture::machine("box", "connected")]);
+    app.focused = Some("t1".into());
+    app.refresh_projection();
+
+    let local_ws = app
+        .endpoint_snapshot(&ClientEndpointId::Local)
+        .unwrap()
+        .workspaces[0]
+        .workspace_id
+        .clone();
+    let remote_ws = app
+        .endpoint_snapshot(&ClientEndpointId::Remote("box".into()))
+        .unwrap()
+        .workspaces[0]
+        .workspace_id
+        .clone();
+    assert_eq!(
+        local_ws, remote_ws,
+        "fixture must exercise colliding workspace ids across endpoints"
+    );
+
+    app.close_workspace(&ClientEndpointId::Local, &local_ws);
+    let dialog = app.dialog.as_ref().expect("close confirmation dialog");
+    let super::super::dialogs::Body::Confirm(confirm) = &dialog.body else {
+        panic!("expected confirm body");
+    };
+    assert!(
+        confirm.detail.contains("1 pane"),
+        "confirmation must count only Local's pane, got: {}",
+        confirm.detail
+    );
+    let super::super::dialogs::Target::Close(crate::operations::Action::Close {
+        terminals,
+        memberships,
+        ..
+    }) = &dialog.target
+    else {
+        panic!("expected Close target");
+    };
+    assert_eq!(
+        terminals
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["t1"],
+        "closing Local workspace must never include Remote panes"
+    );
+    assert_eq!(
+        memberships.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["t1"]
+    );
+    assert!(app.close_membership_valid(match &dialog.target {
+        super::super::dialogs::Target::Close(action) => action,
+        _ => unreachable!(),
+    }));
+
+    // Also verify closing the Remote workspace while Local stays active only
+    // targets Remote's pane and preserves valid membership.
+    app.dialog = None;
+    app.close_workspace(&ClientEndpointId::Remote("box".into()), &remote_ws);
+    let dialog = app
+        .dialog
+        .as_ref()
+        .expect("remote close confirmation dialog");
+    let super::super::dialogs::Target::Close(action) = &dialog.target else {
+        panic!("expected Close target");
+    };
+    let crate::operations::Action::Close {
+        terminals,
+        memberships,
+        ..
+    } = action
+    else {
+        panic!("expected Action::Close");
+    };
+    assert_eq!(
+        terminals
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["box/r1"]
+    );
+    assert_eq!(
+        memberships.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["box/r1"]
+    );
+    assert!(app.close_membership_valid(action));
+}
+
+#[tokio::test]
+async fn non_layout_actions_do_not_stall_layout_and_unrelated_errors_preserve_pending_state() {
+    let mut app = app_with_spaces(&[("t1", "work"), ("t2", "work")]);
+    pending(&mut app);
+    app.set_operations(Arc::new(|| Box::pin(std::future::pending())));
+
+    // 1. A non-layout action counts in `pending_actions` but NOT `pending_layout_actions()`.
+    let bg_id = app
+        .try_submit_action(crate::operations::Action::Machine(
+            crate::operations::MachineOp::Connect {
+                machine: "host-b".into(),
+            },
+        ))
+        .expect("background action submitted");
+    assert_eq!(app.pending_actions, 1);
+    assert_eq!(app.pending_layout_actions(), 0);
+
+    // 2. Arm a confirmed `sizing.pending_effect`, then deliver an unrelated failure:
+    // `pending_effect` must survive.
+    app.sizing.record_written(
+        crate::operations::ActionId(90),
+        "id-host-a".into(),
+        crate::operations::LocalLayoutEffect {
+            focus: Some("t3".into()),
+            claim_focus: true,
+            geometry_changed: true,
+            ..Default::default()
+        },
+    );
+    assert!(app.sizing.pending_effect.is_some());
+    app.on_operation(Some(crate::operations::Completion {
+        id: bg_id,
+        core: "id-host-a".into(),
+        result: Err("connect failed".into()),
+    }));
+    assert!(
+        app.sizing.pending_effect.is_some(),
+        "unrelated failed action must not clear sizing.pending_effect"
+    );
+
+    // 3. Arm a pending ephemeral popup and a machine login on an explicit ActionId:
+    // an error for a different ActionId must leave both intact; an error for the
+    // matching ActionId clears both.
+    app.view.machines = Some(vec![crate::sidebar::fixture::machine("host-c", "offline")]);
+    app.refresh_projection();
+    app.log_in_or_connect("host-c".into());
+    let login_id = app
+        .popup_pending
+        .as_ref()
+        .expect("login popup armed")
+        .action_id;
+    assert!(app.machine_login.is_some());
+
+    app.on_operation(Some(crate::operations::Completion {
+        id: crate::operations::ActionId(login_id.0 + 99),
+        core: "id-host-a".into(),
+        result: Err("unrelated lane error".into()),
+    }));
+    assert!(
+        app.popup_pending.is_some(),
+        "unrelated error must not clear popup_pending"
+    );
+    assert!(
+        app.machine_login.is_some(),
+        "unrelated error must not clear machine_login"
+    );
+
+    app.on_operation(Some(crate::operations::Completion {
+        id: login_id,
+        core: "id-host-a".into(),
+        result: Err("login popup failed".into()),
+    }));
+    assert!(app.popup_pending.is_none());
+    assert!(app.machine_login.is_none());
+}
+
+#[tokio::test]
+async fn refused_popup_and_float_submissions_never_strand_popup_pending() {
+    let mut app = app_with_spaces(&[("t1", "work")]);
+    pending(&mut app);
+    // No operations store -> every `try_submit_action` refuses immediately.
+    assert!(app.operations.is_none());
+
+    app.run_custom_command(&super::floats::ephemeral("cat"));
+    assert!(
+        app.popup_pending.is_none(),
+        "refused ephemeral popup must not strand popup_pending"
+    );
+
+    app.run_custom_command(&super::floats::command("exec \"${SHELL:-sh}\""));
+    assert!(
+        app.popup_pending.is_none(),
+        "refused persistent float must not strand popup_pending"
+    );
+}
+
+#[tokio::test]
+async fn old_core_ran_completion_is_fenced_after_core_switch_and_preserves_new_core_layout_action()
+{
+    // Path 1: core switch followed by reconciliation + new-core layout action.
+    let mut app = app_with_spaces(&[("t1", "work"), ("t2", "work")]);
+    pending(&mut app);
+    app.set_operations(Arc::new(|| Box::pin(std::future::pending())));
+    app.run_custom_command(&super::floats::ephemeral("cat"));
+    let old_popup_id = app
+        .popup_pending
+        .as_ref()
+        .expect("old-core popup pending")
+        .action_id;
+    assert_eq!(app.pending_actions, 1);
+    assert_eq!(app.pending_layout_actions(), 0);
+
+    // Switch to a new core and reconcile, then submit a layout action on the new core.
+    app.view.core.as_mut().unwrap().id = "id-host-b".into();
+    app.reconcile_published_view();
+    assert!(
+        app.popup_pending.is_none(),
+        "core switch must retire old-core popup_pending"
+    );
+    assert_eq!(app.pending_actions, 0);
+
+    app.edit_layout(crate::operations::Change::Focus("t2".into()));
+    assert_eq!(app.pending_actions, 1);
+    assert_eq!(app.pending_layout_actions(), 1);
+
+    // Delayed old-core Ran completion arrives after the core switch.
+    app.on_operation(Some(crate::operations::Completion {
+        id: old_popup_id,
+        core: "id-host-a".into(),
+        result: Ok(crate::operations::Outcome::Ran("t9".into(), 99)),
+    }));
+    assert!(
+        app.popup.is_none(),
+        "old-core Ran completion must never attach a popup on the new core"
+    );
+    assert!(app.popup_pending.is_none());
+    assert_eq!(
+        app.pending_actions, 1,
+        "stale completion must not decrement new-core pending_actions"
+    );
+    assert_eq!(
+        app.pending_layout_actions(),
+        1,
+        "stale completion must not clear new-core pending_layout_actions"
+    );
+
+    // Path 2: core id changes in view before reconcile_published_view runs.
+    let mut app = app_with_spaces(&[("t1", "work")]);
+    pending(&mut app);
+    app.set_operations(Arc::new(|| Box::pin(std::future::pending())));
+    app.run_custom_command(&super::floats::ephemeral("cat"));
+    let old_popup_id = app
+        .popup_pending
+        .as_ref()
+        .expect("old-core popup pending")
+        .action_id;
+    app.view.core.as_mut().unwrap().id = "id-host-c".into();
+    app.on_operation(Some(crate::operations::Completion {
+        id: old_popup_id,
+        core: "id-host-a".into(),
+        result: Ok(crate::operations::Outcome::Ran("t10".into(), 100)),
+    }));
+    assert!(
+        app.popup.is_none(),
+        "core mismatch on completion must block popup attach even before reconcile"
+    );
+    assert!(app.popup_pending.is_none());
+    assert_eq!(app.pending_actions, 0);
+}
+
+#[tokio::test]
+async fn replacing_operations_store_retires_prior_actions_and_fences_stale_completions() {
+    let mut app = app_with_spaces(&[("t1", "work")]);
+    pending(&mut app);
+    app.set_operations(Arc::new(|| Box::pin(std::future::pending())));
+    app.run_custom_command(&super::floats::ephemeral("cat"));
+    let old_id = app
+        .popup_pending
+        .as_ref()
+        .expect("popup pending before replacement")
+        .action_id;
+    assert_eq!(app.pending_actions, 1);
+
+    // Replacing the store must retire all prior outstanding actions cleanly.
+    app.set_operations(Arc::new(|| Box::pin(std::future::pending())));
+    assert_eq!(app.pending_actions, 0);
+    assert!(app.popup_pending.is_none());
+
+    // A late completion carrying the retired ActionId is ignored.
+    app.on_operation(Some(crate::operations::Completion {
+        id: old_id,
+        core: "id-host-a".into(),
+        result: Ok(crate::operations::Outcome::Ran("t9".into(), 9)),
+    }));
+    assert!(app.popup.is_none());
+    assert_eq!(app.pending_actions, 0);
+}
+
+#[tokio::test]
+async fn single_lane_stop_retires_only_affected_lane_and_surfaces_notice() {
+    let mut app = app_with_spaces(&[("t1", "work")]);
+    pending(&mut app);
+    app.set_operations(Arc::new(|| Box::pin(std::future::pending())));
+
+    // Submit one Interactive popup action and one Worktree action.
+    app.run_custom_command(&super::floats::ephemeral("cat"));
+    let popup_id = app
+        .popup_pending
+        .as_ref()
+        .expect("interactive popup armed")
+        .action_id;
+    let wt_id = app
+        .try_submit_action(crate::operations::Action::WorktreePrepare {
+            kind: crate::operations::WorktreeKind::New,
+            workspace_id: "ws-1".into(),
+            machine: None,
+            folder: "/tmp/repo".into(),
+            directory: "/tmp/wt".into(),
+            home: None,
+        })
+        .expect("worktree action submitted");
+    app.worktree_pending = Some(super::super::worktree::WorktreeStep {
+        kind: super::super::worktree::WorktreePending::Prepare,
+        id: wt_id,
+    });
+    assert_eq!(app.pending_actions, 2);
+
+    // Abort ONLY the Worktree lane while Interactive and Transfer remain live.
+    app.operations
+        .as_ref()
+        .unwrap()
+        .abort_lane_for_test(crate::operations::Lane::Worktree);
+    let event = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        App::operation_event(&mut app.operations),
+    )
+    .await
+    .expect("lane stop event must arrive promptly");
+    assert!(matches!(
+        event,
+        Some(crate::operations::StoreEvent::LaneStopped {
+            lane: crate::operations::Lane::Worktree
+        })
+    ));
+
+    app.on_store_event(event);
+    assert!(
+        app.worktree_pending.is_none(),
+        "stopped Worktree lane must retire worktree_pending"
+    );
+    assert_eq!(
+        app.popup_pending.as_ref().map(|p| p.action_id),
+        Some(popup_id),
+        "live Interactive lane popup must survive Worktree lane failure"
+    );
+    assert_eq!(
+        app.pending_actions, 1,
+        "only the stopped lane's action is retired"
+    );
+    assert_eq!(
+        app.notice.as_ref().map(|n| n.title.as_str()),
+        Some("Action failed")
+    );
+
+    // Subsequent submissions to the dead Worktree lane are refused cleanly.
+    let refused = app.try_submit_action(crate::operations::Action::WorktreePrepare {
+        kind: crate::operations::WorktreeKind::New,
+        workspace_id: "ws-1".into(),
+        machine: None,
+        folder: "/tmp/repo".into(),
+        directory: "/tmp/wt".into(),
+        home: None,
+    });
+    assert!(refused.is_none());
+    assert_eq!(app.pending_actions, 1);
 }

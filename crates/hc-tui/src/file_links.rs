@@ -4,6 +4,8 @@
 
 #[path = "file_links_path.rs"]
 mod path_ops;
+#[path = "file_links_wrap.rs"]
+mod wrap_ops;
 
 use path_ops::looks_like_file_path;
 pub(crate) use path_ops::{
@@ -60,12 +62,15 @@ impl FileLink {
     }
 }
 
+/// Maximum number of logical lines inspected above and below a clicked row
+/// when stitching TUI hard-wrapped paths or URLs.
+const HARD_WRAP_LINE_RADIUS: usize = 4;
+
 /// Resolves a web URL or file link under viewport `(col, row)` of `vt`:
 /// 1. An OSC 8 hyperlink attached to that cell (`http(s)://` or `file://`; an
 ///    explicit OSC 8 link with another scheme does not fall back to plain text).
-/// 2. Otherwise, a plain-text `http(s)://` URL covering `(col, row)` on the
-///    soft-wrapped logical line.
-/// 3. Otherwise, a plain-text file path covering `(col, row)` on that line.
+/// 2. Otherwise, a plain-text `http(s)://` URL or file path covering `(col, row)`,
+///    stitching both VT soft-wrapped rows and TUI hard-wrapped continuation lines.
 pub(crate) fn resolve_pane_link(vt: &hc_vt::Vt, col: u16, row: u16) -> Option<ResolvedLink> {
     if let Some(uri) = vt.hyperlink_at_viewport(col, row) {
         if let Some(web) = safe_web_url(&uri) {
@@ -82,11 +87,23 @@ pub(crate) fn resolve_pane_link(vt: &hc_vt::Vt, col: u16, row: u16) -> Option<Re
         }
         return Some(ResolvedLink::File(file));
     }
-    let (line, byte_idx) = vt.viewport_logical_line_at(col, row).ok()??;
-    if let Some(web) = url_at_byte(&line, byte_idx) {
+    let window = vt
+        .viewport_logical_lines_around(col, row, HARD_WRAP_LINE_RADIUS)
+        .ok()??;
+    if let Some((stitched, stitched_byte)) = wrap_ops::stitch_hard_wrapped_token(&window)
+        && let Some(resolved) = resolve_plain_link_in_line(&stitched, stitched_byte)
+    {
+        return Some(resolved);
+    }
+    let cur = &window.lines[window.target_line].text;
+    resolve_plain_link_in_line(cur, window.target_byte)
+}
+
+fn resolve_plain_link_in_line(line: &str, byte_idx: usize) -> Option<ResolvedLink> {
+    if let Some(web) = url_at_byte(line, byte_idx) {
         return Some(ResolvedLink::Web(web));
     }
-    file_link_at_byte(&line, byte_idx).map(ResolvedLink::File)
+    file_link_at_byte(line, byte_idx).map(ResolvedLink::File)
 }
 
 fn visible_location_at_byte(line: &str, byte_idx: usize) -> Option<ParsedLoc> {
@@ -159,7 +176,7 @@ pub(crate) fn parse_file_uri(raw: &str) -> Option<FileLink> {
     } else {
         split_colon_location(&decoded)
     };
-    if path.is_empty() || path == "/" {
+    if path.is_empty() || path == "/" || path.ends_with('/') {
         return None;
     }
     Some(FileLink {

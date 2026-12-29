@@ -324,8 +324,8 @@ impl App {
                     self.on_view();
                     kind = WakeKind::View;
                 },
-                result = Self::operation_result(&mut self.operations) => {
-                    self.on_operation(result);
+                event = Self::operation_event(&mut self.operations) => {
+                    self.on_store_event(event);
                     kind = WakeKind::View;
                 },
                 report = Self::core_start_report(&mut self.core_start) => {

@@ -91,6 +91,7 @@ impl App {
             self.refresh_projection();
             return;
         }
+        self.retire_stale_core_actions();
         self.fence_chrome_core();
         self.sizing
             .fence_core(self.view.core.as_ref().map(|c| c.id.as_str()));

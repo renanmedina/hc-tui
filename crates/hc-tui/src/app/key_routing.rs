@@ -9,37 +9,21 @@ use super::key_leases::{InputLease, InputLeaseKey, RepeatPlan};
 use super::{App, Mode};
 use hc_vt::{Action, Key};
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Context {
     mode: Mode,
     prefix: bool,
-    help: bool,
-    file_preview: bool,
     locked: bool,
-    dialog: bool,
-    worktree: bool,
-    menu: bool,
-    global_menu: bool,
-    machines: bool,
-    navigator: bool,
-    settings: bool,
+    overlay: super::overlay::OverlayIdentity,
 }
 
 impl App {
-    fn key_context(&self) -> Context {
+    pub(super) fn key_context(&self) -> Context {
         Context {
             mode: self.mode.clone(),
             prefix: self.prefix.armed(),
-            help: self.help,
-            file_preview: self.file_preview.is_some(),
             locked: self.keyboard_locked,
-            dialog: self.dialog.is_some(),
-            worktree: self.worktree.is_some(),
-            menu: self.menu.is_some(),
-            global_menu: self.global_menu.is_some(),
-            machines: self.machines.is_some(),
-            navigator: self.navigator.is_some(),
-            settings: self.settings.is_some(),
+            overlay: super::overlay::OverlayPlan::from_app(self).identity,
         }
     }
 
@@ -150,10 +134,11 @@ impl App {
         if self.copy_or_terminal_mode() != Mode::Copy && self.route_image_paste_key(key).is_some() {
             return None;
         }
+        let overlay = super::overlay::OverlayPlan::from_app(self).topmost;
         // Quick Preview modal can open over either a tiled pane or a floating
         // popup terminal; while open it owns keyboard input until closed.
         // Suppress matching key releases from leaking into an underlying popup.
-        if self.file_preview.is_some() {
+        if overlay == Some(super::overlay::OverlayKind::FilePreview) {
             if self.popup.is_some() {
                 self.popup_key_suppress.insert(press.identity());
             }
@@ -175,7 +160,7 @@ impl App {
         // back to the bottom. Intercepted presses record their identity
         // so the matching release never reaches a program that saw no
         // press.
-        if self.popup.is_some() {
+        if overlay == Some(super::overlay::OverlayKind::Popup) {
             let popup_combo = crate::input::terminal_key_of(&press);
             if matches!(popup_combo.code, KeyCode::Char('c' | 'C'))
                 && matches!(
@@ -252,51 +237,66 @@ impl App {
             self.clear_popup_selection();
             return self.pane.target().map(|_| self.pane.generation());
         }
-        // A popup still opening swallows input — the reference's
-        // `popup_pending` arm.
-        if self.popup_pending.is_some() {
-            return None;
-        }
-        if self.peek_key(&press) {
-            return None;
-        }
-        if self.dialog.is_some() {
-            self.dialog_key(&press);
-            return None;
-        }
-        if self.worktree.is_some() {
-            self.worktree_key(key);
-            return None;
-        }
-        if self.global_menu.is_some() {
-            self.global_menu_key(&press);
-            return None;
-        }
-        if self.machines.is_some() {
-            self.machines_key(&press);
-            return None;
-        }
-        if self.menu.is_some() {
-            self.menu_key(&press);
-            return None;
+        // Every active modal/overlay dispatches in unified OverlayPlan order
+        // before Mode::Resize so a modal opened over Resize mode always gets
+        // its own keys.
+        match overlay {
+            Some(super::overlay::OverlayKind::PopupPending) => {
+                if press.input.key == hc_vt::Key::Escape
+                    && press.input.mods.is_empty()
+                    && press.input.action == hc_vt::Action::Press
+                {
+                    self.cancel_pending_popup();
+                }
+                return None;
+            }
+            Some(super::overlay::OverlayKind::Peek) => {
+                let _ = self.peek_key(&press);
+                return None;
+            }
+            Some(super::overlay::OverlayKind::Dialog) => {
+                self.dialog_key(&press);
+                return None;
+            }
+            Some(super::overlay::OverlayKind::Worktree) => {
+                self.worktree_key(key);
+                return None;
+            }
+            Some(super::overlay::OverlayKind::GlobalMenu) => {
+                self.global_menu_key(&press);
+                return None;
+            }
+            Some(super::overlay::OverlayKind::ContextMenu) => {
+                self.menu_key(&press);
+                return None;
+            }
+            Some(super::overlay::OverlayKind::Machines) => {
+                self.machines_key(&press);
+                return None;
+            }
+            Some(super::overlay::OverlayKind::UpdateModal) => {
+                self.handle_update_key(&press);
+                return None;
+            }
+            Some(super::overlay::OverlayKind::Settings) => {
+                let _ = self.route_settings_key(&press);
+                return None;
+            }
+            Some(super::overlay::OverlayKind::Navigator) => {
+                self.handle_navigator_key(&press);
+                return None;
+            }
+            Some(super::overlay::OverlayKind::Help) => {
+                self.handle_help_key(&press);
+                return None;
+            }
+            Some(super::overlay::OverlayKind::FilePreview | super::overlay::OverlayKind::Popup) => {
+                return None;
+            }
+            None => {}
         }
         if self.mode == Mode::Resize {
             self.resize_key(&press, width);
-            return None;
-        }
-        if self.help {
-            self.handle_help_key(&press);
-            return None;
-        }
-        if self.navigator.is_some() {
-            self.handle_navigator_key(&press);
-            return None;
-        }
-        if self.update_modal.is_some() {
-            self.handle_update_key(&press);
-            return None;
-        }
-        if self.route_settings_key(&press) {
             return None;
         }
         // The reference clears the word gesture on any key and lets a

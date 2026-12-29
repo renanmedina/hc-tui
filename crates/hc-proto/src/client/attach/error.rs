@@ -78,6 +78,22 @@ impl From<CallError> for AttachError {
     }
 }
 
+impl AttachError {
+    pub(crate) fn clone_for_fanout(&self) -> Self {
+        match self {
+            AttachError::Open(e) => AttachError::Open(e.clone_for_fanout()),
+            AttachError::Call(e) => AttachError::Call(e.clone_for_fanout()),
+            AttachError::Observe => AttachError::Observe,
+            AttachError::Closed => AttachError::Closed,
+            AttachError::Protocol(what) => AttachError::Protocol(what.clone()),
+            AttachError::OverCredit { asked, outstanding } => AttachError::OverCredit {
+                asked: *asked,
+                outstanding: *outstanding,
+            },
+        }
+    }
+}
+
 /// When the peer plainly died (`Closed`, a codec failure) its real exit
 /// status and stderr tail are the better diagnosis; a real protocol
 /// answer is never replaced.

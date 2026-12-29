@@ -76,12 +76,16 @@ impl BranchProbe {
         }
     }
 
-    /// Starts the worker on `open`, once.
+    /// Starts (or restarts) the worker on `open`, aborting any previous task
+    /// and allocating a fresh request channel when restarting.
     pub(super) fn start(&mut self, open: OpenRpc) {
-        if let Some(requests) = self.req_rx.take() {
-            self.stop();
-            self.task = Some(spawn_worker(open, requests, self.res_tx.clone()));
-        }
+        self.stop();
+        let requests = self.req_rx.take().unwrap_or_else(|| {
+            let (tx, rx) = mpsc::channel(8);
+            self.tx = tx;
+            rx
+        });
+        self.task = Some(spawn_worker(open, requests, self.res_tx.clone()));
     }
 
     pub(super) fn stop(&mut self) {
@@ -156,10 +160,19 @@ impl App {
                 last.turn = last.turn.max(*turn);
             }
         }
-        if !asks.is_empty() && self.branch.tx.try_send(asks.into_iter().collect()).is_err() {
-            // The worker is behind: try again soon, nothing stamped.
-            self.branch.due = Some(now + RETRY);
-            return;
+        if !asks.is_empty() {
+            match self.branch.tx.try_send(asks.into_iter().collect()) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    // The worker is behind: try again soon, nothing stamped.
+                    self.branch.due = Some(now + RETRY);
+                    return;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    self.branch.due = None;
+                    return;
+                }
+            }
         }
         for address in asked {
             let (cwd, busy, turn) = &live[address];

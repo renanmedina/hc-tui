@@ -26,16 +26,17 @@ use crate::method;
 use crate::terminal::{AttachParams, AttachResult};
 use crate::transport::{self, Guard, ReadHalf, WriteHalf};
 use std::ffi::OsStr;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 
 /// One live shared connection: the negotiated `hello` every attach
 /// shares, the channel-0 control wire, the channel table and the two
-/// background halves. `dead` latches at `died`'s start; the counted
-/// claims — opens in flight plus installed attaches — run the shared
-/// shutdown when the last one leaves.
+/// background halves. Claims and the `Active -> Closing` lifecycle phase
+/// live under one short-held `life` mutex so a new claim can never slip
+/// in after the last claim drops to zero, while teardown work runs strictly
+/// outside the lock.
 pub(super) struct Conn {
     /// The validated `hello` every attach shares.
     hello: Arc<HelloResult>,
@@ -47,16 +48,24 @@ pub(super) struct Conn {
     pub(super) attach_calls: Arc<AttachCalls>,
     /// Wakes the shared writer for any channel's work.
     work: Arc<Notify>,
-    /// Live claims — opens in flight plus installed attaches. The last
-    /// one's `leave` shuts the connection down.
-    count: Mutex<usize>,
-    /// Latched once `died` ran — the wire's dead state.
-    dead: AtomicBool,
+    /// Live claims + lifecycle phase (`Active` / `Closing`) under one lock.
+    life: Mutex<Life>,
     /// The backend child — owned here, never per attach.
     guard: Mutex<Option<Guard>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     /// The spawned backend close, once `died` started it.
     pub(super) close_task: Mutex<Option<JoinHandle<Result<transport::Closed, transport::Error>>>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Active,
+    Closing,
+}
+
+struct Life {
+    claims: usize,
+    phase: Phase,
 }
 
 /// One claim keeping the connection alive: an open in flight or an
@@ -171,8 +180,10 @@ impl Conn {
             channels: Arc::new(Mutex::new(Channels::default())),
             attach_calls: Arc::new(AttachCalls::default()),
             work: Arc::new(Notify::new()),
-            count: Mutex::new(0),
-            dead: AtomicBool::new(false),
+            life: Mutex::new(Life {
+                claims: 0,
+                phase: Phase::Active,
+            }),
             guard: Mutex::new(guard),
             tasks: Mutex::new(Vec::new()),
             close_task: Mutex::new(None),
@@ -210,9 +221,9 @@ impl Conn {
         conn
     }
 
-    /// Whether the connection is dead — latched at `died`'s start.
+    /// Whether the connection is closing/dead.
     pub(super) fn dead(&self) -> bool {
-        self.dead.load(Ordering::SeqCst)
+        lock(&self.life).phase == Phase::Closing
     }
 
     /// The channel table's size — test access for the dead-slot bound.
@@ -225,29 +236,37 @@ impl Conn {
         self.attach_calls.len()
     }
 
-    /// One claim on the connection's life: `Closed` once dead, checked
-    /// under the count lock so a claim can never slip in after the last
-    /// `leave` started shutdown.
-    fn claim(self: &Arc<Self>) -> Result<Ticket, AttachError> {
-        let mut count = lock(&self.count);
-        if self.dead() {
-            return Err(AttachError::Call(CallError::Closed));
+    /// One claim on the connection's life: `None` once the lifecycle phase
+    /// transitioned to `Closing`, checked atomically with `leave`/`died`
+    /// under `self.life` so a claim can never slip into a dying wire.
+    pub(super) fn try_claim(self: &Arc<Self>) -> Option<Ticket> {
+        let mut life = lock(&self.life);
+        if life.phase != Phase::Active {
+            return None;
         }
-        *count += 1;
-        Ok(Ticket {
+        life.claims += 1;
+        Some(Ticket {
             conn: Some(Arc::clone(self)),
         })
     }
 
-    /// A claim ended: `true` — and shared shutdown — when it was the last.
+    /// A claim ended: returns `true` when it was the last claim, and
+    /// atomically transitions `Active -> Closing` under the same lock before
+    /// running teardown outside the lock.
     fn leave(&self) -> bool {
-        let last = {
-            let mut count = lock(&self.count);
-            *count -= 1;
-            *count == 0
+        let (last, should_close) = {
+            let mut life = lock(&self.life);
+            debug_assert!(life.claims > 0);
+            life.claims = life.claims.saturating_sub(1);
+            let last = life.claims == 0;
+            let should_close = last && life.phase == Phase::Active;
+            if should_close {
+                life.phase = Phase::Closing;
+            }
+            (last, should_close)
         };
-        if last {
-            self.died(None, false);
+        if should_close {
+            self.finish_close(None, false);
         }
         last
     }
@@ -259,7 +278,18 @@ impl Conn {
         self: &Arc<Self>,
         params: &AttachParams,
     ) -> Result<Attach, AttachError> {
-        let ticket = self.claim()?;
+        let ticket = self
+            .try_claim()
+            .ok_or(AttachError::Call(CallError::Closed))?;
+        self.attach_with_ticket(ticket, params).await
+    }
+
+    /// `terminal.attach` using an already-acquired claim [`Ticket`].
+    pub(super) async fn attach_with_ticket(
+        self: &Arc<Self>,
+        ticket: Ticket,
+        params: &AttachParams,
+    ) -> Result<Attach, AttachError> {
         let caps = Capabilities::new(&self.hello).expect("hello validated at connect");
         if !caps.has_method(method::TERMINAL_ATTACH) {
             return Err(AttachError::Call(CallError::Unsupported {
@@ -349,9 +379,21 @@ impl Conn {
     /// drop (the peer sees stdin EOF) and hands the backend to the
     /// spawned close.
     pub(super) fn died(&self, reason: Option<String>, eof: bool) {
-        if self.dead.swap(true, Ordering::SeqCst) {
-            return;
+        let should_close = {
+            let mut life = lock(&self.life);
+            if life.phase == Phase::Closing {
+                false
+            } else {
+                life.phase = Phase::Closing;
+                true
+            }
+        };
+        if should_close {
+            self.finish_close(reason, eof);
         }
+    }
+
+    fn finish_close(&self, reason: Option<String>, eof: bool) {
         pump::fail(&self.wire.pending, reason.clone());
         self.attach_calls.fail_all(reason.clone());
         lock(&self.channels).fail_all(reason);

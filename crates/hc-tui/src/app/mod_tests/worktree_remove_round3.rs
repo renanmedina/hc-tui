@@ -118,14 +118,21 @@ async fn an_outcome_of_another_step_is_dropped() {
     fake_core!(app, recorded, serve, RemoveAnswers::new());
     open_remove(&mut app).await;
     app.worktree_key(&press(Key::Enter));
-    let seq = app.worktree_pending.as_ref().expect("in flight").seq;
-    app.actions_completed = seq - 2;
-    app.on_operation(Some(Ok(Outcome::WorktreeRemoveChecked {
+    let id = app.worktree_pending.as_ref().expect("in flight").id;
+    app.on_operation(Some(crate::operations::Completion {
+        id: crate::operations::ActionId(id.0.saturating_sub(1)),
         core: "core-fake-1".into(),
-    })));
+        result: Ok(Outcome::WorktreeRemoveChecked {
+            core: "core-fake-1".into(),
+        }),
+    }));
     assert!(app.worktree_pending.is_some(), "the step still waits");
     assert!(overlay(&app).removing);
-    assert_eq!(app.pending_actions, 0, "no Close went out for it");
+    assert_eq!(
+        app.pending_actions, 1,
+        "original recheck stays in flight; no Close went out"
+    );
+    assert!(app.worktree_remove_wait.is_none());
     serve.abort();
 }
 

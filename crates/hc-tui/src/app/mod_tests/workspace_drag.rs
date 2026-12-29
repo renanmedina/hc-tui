@@ -425,10 +425,13 @@ fn turn(app: &mut App) {
 
 /// The drag is over: no line, and neither a release nor a later press's
 /// release reorders.
-async fn assert_dropped(app: &mut App, rx: &mut mpsc::Receiver<crate::testcore::FakeCore>) {
+async fn assert_dropped(
+    app: &mut App,
+    rx: &mut mpsc::Receiver<crate::testcore::FakeCore>,
+    release_at: (u16, u16),
+) {
     assert!(app.chrome_drag.is_none() && app.workspace_press.is_none());
-    let one = local(app, "one");
-    release(app, (3, one.y - 1));
+    release(app, release_at);
     tokio::task::yield_now().await;
     assert!(rx.try_recv().is_err(), "no layout write");
 }
@@ -446,6 +449,7 @@ async fn an_overlay_opened_during_a_drag_ends_it() {
         (
             |app| {
                 app.popup_pending = Some(PopupPending {
+                    action_id: crate::operations::ActionId(1),
                     width: None,
                     height: None,
                     persistent: false,
@@ -466,7 +470,7 @@ async fn an_overlay_opened_during_a_drag_ends_it() {
         turn(&mut app);
         close(&mut app);
         turn(&mut app);
-        assert_dropped(&mut app, &mut rx).await;
+        assert_dropped(&mut app, &mut rx, (3, one.y - 1)).await;
     }
 }
 
@@ -493,7 +497,7 @@ async fn a_lost_focus_a_resize_and_a_folded_sidebar_end_the_drag() {
         grab(&mut app, three, (3, one.y - 1));
         assert!(drop_row(&app).is_some());
         event(&mut app);
-        assert_dropped(&mut app, &mut rx).await;
+        assert_dropped(&mut app, &mut rx, (3, one.y - 1)).await;
     }
 }
 
@@ -507,7 +511,7 @@ async fn a_new_left_press_ends_a_drag_whose_release_was_lost() {
         MouseEventKind::Down(MouseButton::Left),
         (pane.x + 1, pane.y + 1),
     );
-    assert_dropped(&mut app, &mut rx).await;
+    assert_dropped(&mut app, &mut rx, (3, one.y - 1)).await;
 }
 
 #[tokio::test]

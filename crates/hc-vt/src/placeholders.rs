@@ -337,11 +337,11 @@ impl Fitted {
         if start >= end {
             return None;
         }
-        let fitted = u64::from(self.end - self.start);
-        let pixels = u64::from(pixels);
-        let from = u64::from(start - self.start) * pixels;
-        let to = u64::from(end - self.start) * pixels;
-        let round = |edge: u64| (2 * edge + fitted) / (2 * fitted);
+        let fitted = u128::from(self.end - self.start);
+        let pixels = u128::from(pixels);
+        let from = u128::from(start - self.start) * pixels;
+        let to = u128::from(end - self.start) * pixels;
+        let round = |edge: u128| (2 * edge + fitted) / (2 * fitted);
         let (mut source, mut source_end) = (round(from), round(to));
         if source == source_end {
             // Less than a source pixel: the one under the middle.

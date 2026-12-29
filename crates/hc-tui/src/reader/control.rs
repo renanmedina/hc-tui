@@ -67,6 +67,11 @@ impl Control {
 
     pub(super) fn written(&self, bytes: &[u8]) {
         let contains = |sequence: &[u8]| bytes.windows(sequence.len()).any(|part| part == sequence);
+        let last_pos = |sequence: &[u8]| {
+            bytes
+                .windows(sequence.len())
+                .rposition(|part| part == sequence)
+        };
         let mut flags = 0;
         if contains(b"\x1b]10;?") || contains(b"\x1b]11;?") {
             flags |= COLORS;
@@ -77,10 +82,20 @@ impl Control {
         if contains(b"\x1b[16t") {
             flags |= CELL_SIZE;
         }
-        if contains(b"\x1b[?1003h") || contains(b"\x1b[?1003l") {
-            self.mouse_capture
-                .store(contains(b"\x1b[?1003h"), Ordering::Release);
-            flags |= MOUSE_CHANGED;
+        match (last_pos(b"\x1b[?1003h"), last_pos(b"\x1b[?1003l")) {
+            (Some(on), Some(off)) => {
+                self.mouse_capture.store(on > off, Ordering::Release);
+                flags |= MOUSE_CHANGED;
+            }
+            (Some(_), None) => {
+                self.mouse_capture.store(true, Ordering::Release);
+                flags |= MOUSE_CHANGED;
+            }
+            (None, Some(_)) => {
+                self.mouse_capture.store(false, Ordering::Release);
+                flags |= MOUSE_CHANGED;
+            }
+            (None, None) => {}
         }
         if flags != 0 {
             self.queries.fetch_or(flags, Ordering::AcqRel);
@@ -146,4 +161,38 @@ pub(super) enum Delivery<T> {
     Sent,
     Closed,
     Interrupted(T),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use signal_hook::iterator::Signals;
+
+    fn test_control() -> (Control, UnixStream) {
+        let (wake_read, wake_write) = UnixStream::pair().unwrap();
+        wake_read.set_nonblocking(true).unwrap();
+        wake_write.set_nonblocking(true).unwrap();
+        let signals = Signals::new([libc::SIGWINCH]).unwrap();
+        let handle = signals.handle();
+        let control = Control::new(wake_write, handle, false);
+        (control, wake_read)
+    }
+
+    #[test]
+    fn written_tracks_last_mouse_capture_toggle_in_same_buffer() {
+        let (control, _wake) = test_control();
+        control.written(b"\x1b[?1003h\x1b[?1003l");
+        assert!(
+            !control.mouse_capture(),
+            "enable followed by disable in the same write must leave mouse capture off"
+        );
+        assert_ne!(control.take_queries() & MOUSE_CHANGED, 0);
+
+        control.written(b"\x1b[?1003l\x1b[?1003h");
+        assert!(
+            control.mouse_capture(),
+            "disable followed by enable in the same write must leave mouse capture on"
+        );
+        assert_ne!(control.take_queries() & MOUSE_CHANGED, 0);
+    }
 }

@@ -251,6 +251,77 @@ async fn passive_warm_fallbacks_preserve_passive_size_intent() {
 }
 
 #[tokio::test]
+async fn warm_mismatch_discards_queued_paste_and_semantic_keys_before_cold_reopen() {
+    let ticket = WarmVt {
+        incarnation: (1700000000000, Some(100)),
+    };
+    let (mut pane, mut rx, mut accept) = rig();
+    pane.expect_warm(Some(ticket));
+    pane.want_with_intent(Some(spec(Role::Active)), OpenIntent::PASSIVE);
+    let (mut first, p1) = timeout(T, accept.recv()).await.unwrap().unwrap();
+    assert!(p1.resumed);
+    assert_eq!(p1.history, 0);
+
+    // Queue semantic key and paste input intended for the old incarnation while
+    // the warm attach is still opening.
+    pane.paste(b"secret-for-old-program");
+    pane.key(&crate::app::input::TerminalKey::new(hc_vt::KeyInput {
+        key: hc_vt::Key::Char('y'),
+        mods: hc_vt::Mods::NONE,
+        action: hc_vt::Action::Press,
+    }));
+    assert_eq!(pane.input_backlog().0, 2);
+
+    // Core reports a replacement terminal incarnation at the same address.
+    let mut replacement = testcore::minimal_terminal();
+    replacement["created_ms"] = json!(1700000000999u64);
+    replacement["pid"] = json!(200);
+    first
+        .serve_attach(testcore::attach_result(CH, replacement.clone(), true))
+        .await;
+
+    let (mut second, p2) = timeout(T, async {
+        loop {
+            tokio::select! {
+                ev = rx.recv() => pane.on_event(ev.unwrap(), Instant::now()),
+                req = accept.recv() => return req.unwrap(),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        p2.resumed,
+        "cold reopen after warm mismatch must keep passive size intent"
+    );
+    assert_eq!(p2.history, DEFAULT_ATTACH_HISTORY_LINES);
+    assert_eq!(
+        pane.input_backlog().0,
+        0,
+        "queued paste and semantic keys must be discarded on warm mismatch"
+    );
+    assert!(
+        pane.take_input_rejection().is_some(),
+        "discarded queued input must surface an input rejection"
+    );
+
+    // Serve the cold recovery attach and verify zero old input reaches the replacement.
+    second
+        .serve_attach(testcore::attach_result(CH, replacement, true))
+        .await;
+    step_until_live(&mut pane, &mut rx).await;
+    paint(&mut pane, &mut rx, &mut second, b"fresh-shell").await;
+    while let Ok(frame) = timeout(Duration::from_millis(50), second.read_stream(CH)).await {
+        assert_ne!(
+            frame.kind,
+            Kind::Data,
+            "replacement terminal must receive no old human input: {:?}",
+            frame.payload
+        );
+    }
+}
+
+#[tokio::test]
 async fn take_control_sends_explicit_resize_even_when_registered_grid_matches() {
     let (mut pane, mut rx, mut accept) = rig();
     pane.allocated(80, 24);

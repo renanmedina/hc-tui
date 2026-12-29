@@ -366,7 +366,13 @@ async fn nothing_is_created_while_the_view_is_not_settled_or_not_empty() {
     }
     // A creation is on its way.
     let mut app = core.client(vec![]);
-    app.pending_actions = 1;
+    let core_id = app
+        .view
+        .core
+        .as_ref()
+        .map(|c| c.id.clone())
+        .unwrap_or_default();
+    app.register_test_action(crate::operations::ActionId(1), core_id, true);
     app.reconcile_published_view();
     assert_eq!(app.actions_submitted, 0);
     let connecting = || Link::Connecting { attempt: 1 };

@@ -113,7 +113,7 @@ async fn concurrent_input_and_action_synchronize_latched_drift_before_dispatch()
             machine: "host-b".into(),
         },
     ));
-    assert!(!submitted);
+    assert!(submitted.is_none());
     assert_eq!(app.pending_actions, 0);
     assert!(op_rx.try_recv().is_err());
 }

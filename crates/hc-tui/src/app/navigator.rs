@@ -378,7 +378,9 @@ impl App {
                         navigator.selected = Some(target);
                     }
                     self.accept_navigator_selection();
-                } else if !contains(self.navigator_hits.area, point) {
+                } else if !self.navigator_hits.area.is_empty()
+                    && !contains(self.navigator_hits.area, point)
+                {
                     self.navigator = None;
                 }
             }

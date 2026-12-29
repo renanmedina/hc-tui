@@ -142,8 +142,8 @@ async fn binding_size_change_applies_on_next_show() {
     );
 
     press_alt_f(&mut app);
-    assert!(app.popup_pending.is_some());
-    app.on_popup_spawned("t9".into(), 9);
+    let id = app.popup_pending.as_ref().unwrap().action_id;
+    app.on_popup_spawned(id, "t9".into(), 9);
     let mut terms = base_terms();
     terms.push(float_term("t9", &owner, 9));
     publish(&mut app, terms);
@@ -247,7 +247,8 @@ async fn removed_binding_falls_back_to_default() {
     custom.width = Some(PopupSize::Percent(80));
     custom.height = Some(PopupSize::Percent(80));
     stored_app.run_custom_command(&custom);
-    stored_app.on_popup_spawned("t8".into(), 8);
+    let id = stored_app.popup_pending.as_ref().unwrap().action_id;
+    stored_app.on_popup_spawned(id, "t8".into(), 8);
     let mut stored_terms = base_terms();
     stored_terms.push(float_term("t8", &stored_owner, 8));
     publish(&mut stored_app, stored_terms);
@@ -324,8 +325,8 @@ async fn an_80_percent_float_covers_80_percent_of_the_whole_window() {
     app.live = live_with_popup(Some("80%"), Some("80%"));
 
     press_alt_f(&mut app);
-    assert!(app.popup_pending.is_some());
-    app.on_popup_spawned("t9".into(), 9);
+    let id = app.popup_pending.as_ref().unwrap().action_id;
+    app.on_popup_spawned(id, "t9".into(), 9);
 
     let frame = drawn_frame_rect(&mut app);
     assert_eq!(
@@ -347,8 +348,8 @@ async fn explicit_float_cell_counts_still_size_the_frame_exactly() {
     custom.height = Some(PopupSize::Cells(12));
 
     app.run_custom_command(&custom);
-    assert!(app.popup_pending.is_some());
-    app.on_popup_spawned("t9".into(), 9);
+    let id = app.popup_pending.as_ref().unwrap().action_id;
+    app.on_popup_spawned(id, "t9".into(), 9);
 
     let frame = drawn_frame_rect(&mut app);
     assert_eq!((frame.width, frame.height), (60, 12));

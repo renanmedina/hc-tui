@@ -25,6 +25,29 @@ pub struct ViewportHyperlink {
     pub uri: String,
 }
 
+/// One soft-wrapped logical line extracted from the viewport neighborhood.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogicalLine {
+    /// Concatenated text of the physical rows in this soft-wrapped line.
+    pub text: String,
+    /// 1-based column immediately after the last non-whitespace cell on the
+    /// final physical row of this logical line (in terminal display columns).
+    pub last_row_used_cols: u16,
+}
+
+/// A window of consecutive soft-wrapped logical lines around a clicked cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogicalLineWindow {
+    /// Viewport width in columns.
+    pub cols: u16,
+    /// Consecutive logical lines ordered top-to-bottom.
+    pub lines: Vec<LogicalLine>,
+    /// Index into `lines` of the logical line containing the clicked cell.
+    pub target_line: usize,
+    /// UTF-8 byte offset in `lines[target_line].text` of the clicked cell.
+    pub target_byte: usize,
+}
+
 fn viewport_point(x: u16, y: u32) -> ffi::Point {
     ffi::Point {
         tag: ffi::POINT_TAG_VIEWPORT,
@@ -130,6 +153,22 @@ impl Vt {
         col: u16,
         row: u16,
     ) -> Result<Option<(String, usize)>, Error> {
+        let Some(mut window) = self.viewport_logical_lines_around(col, row, 0)? else {
+            return Ok(None);
+        };
+        let line = window.lines.swap_remove(window.target_line);
+        Ok(Some((line.text, window.target_byte)))
+    }
+
+    /// Reconstructs up to `radius` soft-wrapped logical lines above and below
+    /// the logical line containing viewport `(col, row)`, along with the UTF-8
+    /// byte offset of the clicked cell inside the target logical line.
+    pub fn viewport_logical_lines_around(
+        &self,
+        col: u16,
+        row: u16,
+        radius: usize,
+    ) -> Result<Option<LogicalLineWindow>, Error> {
         let (cols, rows) = self.size()?;
         if col >= cols || row >= rows {
             return Ok(None);
@@ -139,10 +178,9 @@ impl Vt {
             .and_then(|bar| usize::try_from(bar.offset).ok())
             .unwrap_or(0);
         let target_abs = offset.saturating_add(usize::from(row));
-        let win_start = target_abs.saturating_sub(MAX_WRAP_LOOKAROUND);
-        let win_end = target_abs
-            .saturating_add(MAX_WRAP_LOOKAROUND)
-            .saturating_add(1);
+        let row_lookaround = MAX_WRAP_LOOKAROUND.max(radius.saturating_mul(2));
+        let win_start = target_abs.saturating_sub(row_lookaround);
+        let win_end = target_abs.saturating_add(row_lookaround).saturating_add(1);
         let slice = self.screen_text_rows_range(win_start, win_end)?;
         let Some(rel) = target_abs.checked_sub(win_start) else {
             return Ok(None);
@@ -150,47 +188,84 @@ impl Vt {
         if rel >= slice.len() {
             return Ok(None);
         }
-        let mut start = rel;
-        while start > 0 && slice[start].wrap_continuation {
-            start -= 1;
-        }
-        let mut end = rel;
-        while end + 1 < slice.len() && slice[end].soft_wrapped {
-            end += 1;
-        }
-        let mut text = String::new();
-        let mut clicked_byte: Option<usize> = None;
-        for (idx, screen_row) in slice[start..=end].iter().enumerate() {
-            let is_target_row = start + idx == rel;
-            let mut last_head_byte: Option<usize> = None;
-            for (x, cell) in screen_row.cells.iter().enumerate() {
-                if matches!(cell.wide, Wide::SpacerTail | Wide::SpacerHead) {
-                    if is_target_row && x == usize::from(col) && cell.wide == Wide::SpacerTail {
-                        clicked_byte = last_head_byte;
-                    }
-                    continue;
-                }
-                let byte_pos = text.len();
-                if is_target_row && x == usize::from(col) {
-                    clicked_byte = Some(byte_pos);
-                }
-                last_head_byte = (cell.wide == Wide::Wide).then_some(byte_pos);
-                let mut wrote = false;
-                for &cp in &cell.graphemes {
-                    if cp == KITTY_UNICODE_PLACEHOLDER {
+
+        let mut lines = Vec::new();
+        let mut target_line = None;
+        let mut target_byte = None;
+        let mut group_start = 0usize;
+        while group_start < slice.len() {
+            let mut group_end = group_start;
+            while group_end + 1 < slice.len()
+                && (slice[group_end].soft_wrapped || slice[group_end + 1].wrap_continuation)
+            {
+                group_end += 1;
+            }
+            let mut text = String::new();
+            let mut last_row_used_cols: u16 = 0;
+            for (offset_in_group, screen_row) in slice[group_start..=group_end].iter().enumerate() {
+                let row_idx = group_start + offset_in_group;
+                let is_target_row = row_idx == rel;
+                let mut last_head_byte: Option<usize> = None;
+                let mut row_used_cols: u16 = 0;
+                for (x, cell) in screen_row.cells.iter().enumerate() {
+                    if matches!(cell.wide, Wide::SpacerTail | Wide::SpacerHead) {
+                        if is_target_row && x == usize::from(col) && cell.wide == Wide::SpacerTail {
+                            target_byte = last_head_byte;
+                        }
                         continue;
                     }
-                    if let Some(ch) = char::from_u32(cp) {
-                        text.push(ch);
-                        wrote = true;
+                    let byte_pos = text.len();
+                    if is_target_row && x == usize::from(col) {
+                        target_byte = Some(byte_pos);
+                    }
+                    last_head_byte = (cell.wide == Wide::Wide).then_some(byte_pos);
+                    let mut wrote = false;
+                    let mut wrote_non_space = false;
+                    for &cp in &cell.graphemes {
+                        if cp == KITTY_UNICODE_PLACEHOLDER {
+                            continue;
+                        }
+                        if let Some(ch) = char::from_u32(cp) {
+                            text.push(ch);
+                            wrote = true;
+                            if !ch.is_whitespace() {
+                                wrote_non_space = true;
+                            }
+                        }
+                    }
+                    if !wrote {
+                        text.push(' ');
+                    } else if wrote_non_space {
+                        let span = if cell.wide == Wide::Wide { 2u16 } else { 1u16 };
+                        row_used_cols = (x as u16).saturating_add(span).min(cols);
                     }
                 }
-                if !wrote {
-                    text.push(' ');
+                if row_idx == group_end {
+                    last_row_used_cols = row_used_cols;
                 }
             }
+            if group_start <= rel && rel <= group_end {
+                target_line = Some(lines.len());
+            }
+            lines.push(LogicalLine {
+                text,
+                last_row_used_cols,
+            });
+            group_start = group_end + 1;
         }
-        Ok(clicked_byte.map(|byte| (text, byte)))
+
+        let (Some(target_line), Some(target_byte)) = (target_line, target_byte) else {
+            return Ok(None);
+        };
+        let keep_start = target_line.saturating_sub(radius);
+        let keep_end = target_line.saturating_add(radius).min(lines.len() - 1);
+        let kept = lines.drain(keep_start..=keep_end).collect();
+        Ok(Some(LogicalLineWindow {
+            cols,
+            lines: kept,
+            target_line: target_line - keep_start,
+            target_byte,
+        }))
     }
 
     fn viewport_grid_ref(&self, x: u16, y: u32) -> Result<ffi::GridRef, Error> {

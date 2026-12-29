@@ -298,3 +298,148 @@ async fn reload_toggles_show_terminal_id() {
     assert!(!app.shell.show_terminal_id);
     assert!(app.shell.startup_config_diagnostic.is_none());
 }
+
+#[tokio::test]
+async fn invalid_ui_preserves_valid_worktrees_advanced_and_remote_image_paste_key() {
+    let mut app = app();
+    let old_width = app.sidebar_width;
+    let _root = config(
+        &mut app,
+        "\
+[ui]
+sidebar_width = 'not-a-number'
+[worktrees]
+directory = '/tmp/custom-worktrees'
+[advanced]
+attach_history_lines = 1234
+scrollback_limit_bytes = 2000000
+[keys]
+remote_image_paste = 'ctrl+shift+v'
+",
+    );
+    reload(&mut app);
+    assert_eq!(app.sidebar_width, old_width);
+    assert_eq!(app.shell.worktree_directory, "/tmp/custom-worktrees");
+    assert_eq!(app.shell.attach_history_lines, 1234);
+    assert_eq!(app.shell.scrollback_limit_bytes, 2_000_000);
+    assert!(
+        app.shell.remote_image_paste_key.is_some(),
+        "valid [keys].remote_image_paste must reload even when [ui] is invalid"
+    );
+    assert!(app.shell.startup_config_diagnostic.is_some());
+}
+
+#[tokio::test]
+async fn invalid_worktrees_and_advanced_keep_previous_values_while_siblings_reload() {
+    let mut app = app();
+    let _root = config(
+        &mut app,
+        "\
+[worktrees]
+directory = '/tmp/kept-worktrees'
+[advanced]
+attach_history_lines = 2345
+scrollback_limit_bytes = 3000000
+",
+    );
+    reload(&mut app);
+    assert_eq!(app.shell.worktree_directory, "/tmp/kept-worktrees");
+    assert_eq!(app.shell.attach_history_lines, 2345);
+    assert_eq!(app.shell.scrollback_limit_bytes, 3_000_000);
+
+    std::fs::write(
+        &app.shell.local_config_path,
+        "\
+[worktrees]
+directory = 123
+[advanced]
+attach_history_lines = 'invalid'
+[theme]
+name = 'nord'
+",
+    )
+    .unwrap();
+    reload(&mut app);
+    assert_eq!(app.shell.worktree_directory, "/tmp/kept-worktrees");
+    assert_eq!(app.shell.attach_history_lines, 2345);
+    assert_eq!(app.shell.scrollback_limit_bytes, 3_000_000);
+    assert_eq!(app.shell.theme_name, "nord");
+    assert!(app.shell.startup_config_diagnostic.is_some());
+}
+
+#[tokio::test]
+async fn live_reload_runs_startup_validation_diagnostics_without_herdr_cli_hint() {
+    let mut app = app();
+    let _root = config(
+        &mut app,
+        "\
+[keys]
+remote_image_paste = 'not-a-valid-combo'
+[ui]
+file_link_action = 'external'
+window_title = '{unknown_placeholder}'
+",
+    );
+    let loaded = crate::config::load_live(&app.shell.local_config_path).unwrap();
+    assert!(
+        loaded
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("remote_image_paste")),
+        "missing remote_image_paste diagnostic: {:?}",
+        loaded.diagnostics
+    );
+    assert!(
+        loaded
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("file_link_opener")),
+        "missing file_link_opener diagnostic: {:?}",
+        loaded.diagnostics
+    );
+    assert!(
+        loaded
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("window_title") || d.contains("unknown_placeholder")),
+        "missing window_title diagnostic: {:?}",
+        loaded.diagnostics
+    );
+    let summary = crate::config::config_diagnostic_summary(&loaded.diagnostics).unwrap();
+    assert!(
+        !summary.contains("herdr config check"),
+        "diagnostic banner must not point to nonexistent herdr CLI command: {summary:?}"
+    );
+    assert!(summary.contains("has warnings"), "{summary:?}");
+}
+
+#[tokio::test]
+async fn reload_propagates_advanced_scrollback_budgets_without_rebuilding_live_vt() {
+    let mut app = app();
+    let mut vt = hc_vt::Vt::new(40, 10, 1024);
+    vt.feed(b"live-vt-preserved");
+    app.pane.install_vt(vt);
+    app.observers.insert("o1".into(), app.new_tiled_pane());
+    app.size_leases.insert("l1".into(), app.new_pane());
+
+    let _root = config(
+        &mut app,
+        "[advanced]\nattach_history_lines = 4096\nscrollback_limit_bytes = 2097152\n",
+    );
+    reload(&mut app);
+
+    assert_eq!(app.pane.budgets(), (4096, 2_097_152));
+    assert_eq!(app.observers["o1"].budgets(), (4096, 2_097_152));
+    assert_eq!(app.size_leases["l1"].budgets(), (4096, 2_097_152));
+
+    let frame = app.pane.vt().expect("live VT kept").frame(0).unwrap();
+    let text: String = frame
+        .rows
+        .iter()
+        .flat_map(|r| r.cells.iter().map(|c| c.text.as_str()))
+        .collect();
+    assert!(
+        text.contains("live-vt-preserved"),
+        "reloading scrollback budgets must not rebuild an existing live VT: {text:?}"
+    );
+}

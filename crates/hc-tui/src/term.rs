@@ -98,9 +98,9 @@ impl TermGuard {
                 host_out: None,
             }),
             Err(e) => {
-                // Best-effort restore of whatever succeeded — the same
-                // work Drop performs. The `l`/`0` resets are inert when
-                // the matching enable never ran.
+                // Restore cooked mode first so a blocked stdout can never
+                // leave the terminal stuck in raw mode on startup failure.
+                let _ = disable_raw_mode();
                 let _ = out.write_all(SCHEME_REPORT_OFF.as_bytes());
                 let _ = out.write_all(MODIFY_OTHER_KEYS_OFF.as_bytes());
                 if keyboard {
@@ -115,7 +115,6 @@ impl TermGuard {
                 let _ = execute!(out, DisableMouseCapture);
                 let _ = crate::terminal_modes::clear_host_mouse_reporting(&mut out);
                 let _ = execute!(out, LeaveAlternateScreen);
-                let _ = disable_raw_mode();
                 Err(e)
             }
         }
@@ -220,8 +219,10 @@ impl Drop for TermGuard {
             drop(host_out);
             return;
         }
+        // Restore cooked mode before best-effort direct stdout writes so a
+        // stalled PTY never leaves the host terminal stuck in raw mode.
+        let _ = disable_raw_mode();
         let _ = self.out.write_all(&restore);
         let _ = self.out.flush();
-        let _ = disable_raw_mode();
     }
 }

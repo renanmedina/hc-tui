@@ -114,6 +114,7 @@ async fn fetch_latest_tag() -> Option<String> {
     let output = tokio::time::timeout(
         FETCH_TIMEOUT,
         tokio::process::Command::new("curl")
+            .kill_on_drop(true)
             .args([
                 "-fsSIL",
                 "-o",

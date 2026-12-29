@@ -17,7 +17,8 @@ async fn machine_call(method: &'static str, op: MachineOp, expected: serde_json:
     let out = tokio::time::timeout(testcore::DEADLINE, store.results.recv())
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .result;
     if expects_connected {
         assert!(matches!(
             out.unwrap(),
@@ -143,6 +144,7 @@ async fn network_status_action_decodes_result() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .unwrap();
     match out {
         Outcome::NetworkStatus { core, status } => {

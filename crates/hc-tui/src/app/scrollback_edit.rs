@@ -79,13 +79,6 @@ impl App {
             .last_non_empty_line
             .and_then(|n| u32::try_from(n).ok());
 
-        self.popup_pending = Some(PopupPending {
-            width,
-            height,
-            persistent: false,
-            owner: String::new(),
-            command: String::new(),
-        });
         let action = Action::EditScrollback {
             content: snapshot.text.into_bytes(),
             line,
@@ -95,8 +88,15 @@ impl App {
             size,
             display: self.host_facts.display(),
         };
-        if !self.try_submit_action(action) {
-            self.popup_pending = None;
+        if let Some(action_id) = self.try_submit_action(action) {
+            self.popup_pending = Some(PopupPending {
+                action_id,
+                width,
+                height,
+                persistent: false,
+                owner: String::new(),
+                command: String::new(),
+            });
         }
         self.sched.mark_dirty(Instant::now());
     }

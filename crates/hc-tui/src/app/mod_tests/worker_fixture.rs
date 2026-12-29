@@ -160,8 +160,12 @@ pub(super) fn show_float(app: &mut App) -> FloatKey {
 /// Spawn the one-shot command popup fixture as terminal `t8`.
 #[rustfmt::skip]
 pub(super) fn spawn_command_popup(app: &mut App) {
+    if app.operations.is_none() {
+        app.set_operations(Arc::new(|| Box::pin(std::future::pending())));
+    }
     app.run_custom_command(&command(false));
-    app.on_popup_spawned("t8".into(), 8);
+    let id = app.popup_pending.as_ref().unwrap().action_id;
+    app.on_popup_spawned(id, "t8".into(), 8);
     let mut popup = crate::sidebar::fixture::term("t8");
     popup.created_ms = 8;
     popup.labels.insert("hc-tui.popup".into(), "1".into());

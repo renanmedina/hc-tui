@@ -103,7 +103,7 @@ async fn serve(mut core: FakeCore, labels: mpsc::Sender<Value>) {
 }
 
 /// The store's next result, unwrapped of the timeout envelope.
-async fn settle(app: &mut App) -> Option<Result<Outcome, String>> {
+async fn settle(app: &mut App) -> Option<crate::operations::Completion> {
     tokio::time::timeout(
         testcore::DEADLINE,
         App::operation_result(&mut app.operations),
@@ -166,9 +166,15 @@ async fn watcher_store_and_seen_share_one_rpc_which_rebuilds_once() {
     app.submit_action(connect_host_b());
     let result = settle(&mut app).await;
     assert!(
-        matches!(&result, Some(Ok(Outcome::MachineConnected { .. }))),
+        matches!(
+            &result,
+            Some(crate::operations::Completion {
+                result: Ok(Outcome::MachineConnected { .. }),
+                ..
+            })
+        ),
         "action failed: {:?}",
-        result.as_ref().map(|r| r.as_ref().map(|_| ()))
+        result.as_ref().map(|c| c.result.as_ref().map(|_| ()))
     );
     app.on_operation(result);
     assert_eq!(
@@ -217,9 +223,15 @@ async fn watcher_store_and_seen_share_one_rpc_which_rebuilds_once() {
     ));
     let result = settle(&mut app).await;
     assert!(
-        matches!(&result, Some(Ok(Outcome::MachineConnected { .. }))),
+        matches!(
+            &result,
+            Some(crate::operations::Completion {
+                result: Ok(Outcome::MachineConnected { .. }),
+                ..
+            })
+        ),
         "first action after the death failed: {:?}",
-        result.as_ref().map(|r| r.as_ref().map(|_| ()))
+        result.as_ref().map(|c| c.result.as_ref().map(|_| ()))
     );
     app.on_operation(result);
     assert_eq!(
@@ -274,6 +286,7 @@ async fn a_dead_cached_client_is_detected_not_called() {
     });
     let mut store = Store::new(open);
     let request = || Request {
+        id: crate::operations::ActionId(1),
         core: "core-fake-1".into(),
         action: connect_host_b(),
     };
@@ -292,7 +305,8 @@ async fn a_dead_cached_client_is_detected_not_called() {
             tokio::time::timeout(testcore::DEADLINE, store.results.recv())
                 .await
                 .unwrap()
-                .unwrap(),
+                .unwrap()
+                .result,
             Ok(Outcome::MachineConnected { .. })
         ),
         "warmup action failed"
@@ -319,7 +333,8 @@ async fn a_dead_cached_client_is_detected_not_called() {
             tokio::time::timeout(testcore::DEADLINE, store.results.recv())
                 .await
                 .unwrap()
-                .unwrap(),
+                .unwrap()
+                .result,
             Ok(Outcome::MachineConnected { .. })
         ),
         "the first action after the death failed"

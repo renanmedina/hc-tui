@@ -257,6 +257,59 @@ async fn oversized_clipboard_image_consumes_with_a_notice_and_no_rpc() {
 }
 
 #[tokio::test]
+async fn terminal_restart_during_clipboard_read_aborts_upload_instead_of_targeting_replacement() {
+    let mut app = remote_app(&["t1"]);
+    // Disable background branch probing so `rx` observes only explicit store operations.
+    app.view.features.push("repository_facts".into());
+    let mut t1_old = crate::sidebar::fixture::term("t1");
+    t1_old.created_ms = 100;
+    app.view.inventory_mut().replace(2, vec![t1_old]);
+    app.reconcile_published_view();
+    let mut rx = operations(&mut app);
+    core_id(&mut app, "core-fake-1");
+
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let release = Arc::new(std::sync::Barrier::new(2));
+    let release_worker = Arc::clone(&release);
+    app.image_paste_reader = Arc::new(move || {
+        let _ = started_tx.send(());
+        release_worker.wait();
+        png_image()
+    });
+
+    // Gesture starts against t1 incarnation 100.
+    press_key(&mut app, ctrl_v(Action::Press));
+    started_rx
+        .recv_timeout(crate::testcore::DEADLINE)
+        .expect("clipboard reader started");
+
+    // While clipboard read is running, t1 restarts with created_ms = 200.
+    let mut t1_new = crate::sidebar::fixture::term("t1");
+    t1_new.created_ms = 200;
+    app.view.inventory_mut().replace(3, vec![t1_new]);
+    app.reconcile_published_view();
+
+    // Release the clipboard read and settle it.
+    release.wait();
+    settle_read(&mut app).await;
+
+    assert_eq!(
+        app.pending_actions, 0,
+        "upload must be aborted when incarnation changed during clipboard read"
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "no terminal.put RPC may be issued to the replacement incarnation"
+    );
+    assert!(
+        app.notice
+            .as_ref()
+            .is_some_and(|n| n.title == "Image paste unavailable"),
+        "user must be notified when target restarted during clipboard read"
+    );
+}
+
+#[tokio::test]
 async fn dropped_oversized_image_consumes_with_a_notice_and_no_rpc() {
     let dir = scratch_dir("drop-big");
     let file = dir.join("big.png");
@@ -277,6 +330,49 @@ async fn dropped_oversized_image_consumes_with_a_notice_and_no_rpc() {
         rx.try_recv().is_err(),
         "no connection is even opened for an oversized file"
     );
+}
+
+#[tokio::test]
+async fn replaced_terminal_incarnation_shows_notice_instead_of_pasting_into_new_process() {
+    let mut app = remote_app(&["t1"]);
+    let mut rx = operations(&mut app);
+    core_id(&mut app, "core-fake-1");
+    let server = tokio::spawn(async move {
+        let mut core = rx.recv().await.unwrap();
+        core.read_hello().await;
+        core.answer_hello(true, &["terminal.get", "terminal.put"], &[])
+            .await;
+        let get = core.read_request().await;
+        core.reply(&get["id"], get_reply("t1", 0)).await;
+        let put = core.read_request().await;
+        core.reply(&put["id"], json!({"path": "/home/user/stale.png"}))
+            .await;
+    });
+    press_key(&mut app, ctrl_v(Action::Press));
+    settle_read(&mut app).await;
+
+    // Before `terminal.put` finishes, `t1` is replaced by a newer incarnation
+    // with the same address (`created_ms = 999`).
+    let mut replaced = crate::sidebar::fixture::term("t1");
+    replaced.created_ms = 999;
+    replaced
+        .labels
+        .insert("herdr.space".into(), "space-t1".into());
+    replaced.labels.insert("herdr.tab".into(), "tab".into());
+    app.view.inventory_mut().replace(2, vec![replaced]);
+    app.reconcile_published_view();
+
+    settle(&mut app).await;
+    server.await.unwrap();
+
+    assert_eq!(
+        app.pane.input_backlog().0,
+        0,
+        "stale upload must never paste into a replacement terminal incarnation"
+    );
+    let notice = app.notice.as_ref().expect("path surfaces as a notice");
+    assert_eq!(notice.title, "Image uploaded");
+    assert_eq!(notice.body, "/home/user/stale.png");
 }
 
 /// A scratch dir of PATH stubs for tests that run the real reader —

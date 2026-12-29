@@ -252,3 +252,211 @@ fn every_marker_split_boundary_bridges_cleanly() {
         assert!(!sync.holding());
     }
 }
+
+#[tokio::test]
+async fn observer_resize_clears_open_sync_output_and_routes_post_marker_tail_through_sync() {
+    use crate::testcore;
+    use hc_proto::client::{Attach, Output};
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
+
+    let (ev_tx, mut ev_rx) = mpsc::channel(32);
+    let (accept_tx, mut accept_rx) = mpsc::channel(4);
+    let open: OpenAttach = Arc::new(move |params| {
+        let accept_tx = accept_tx.clone();
+        Box::pin(async move {
+            let (core, read, write) = testcore::pair(64 * 1024);
+            accept_tx.send(core).await.expect("accept");
+            Attach::open(read, write, None, &params).await
+        })
+    });
+    let mut pane = Pane::new(ev_tx, open);
+    pane.want(Some(Spec {
+        terminal: "t1".into(),
+        role: Role::Observe,
+    }));
+    let mut core = tokio::time::timeout(Duration::from_secs(5), accept_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    core.serve_attach(testcore::attach_result(
+        1,
+        testcore::minimal_terminal(),
+        true,
+    ))
+    .await;
+    let now = Instant::now();
+    while let Ok(ev) = tokio::time::timeout(Duration::from_secs(2), ev_rx.recv()).await {
+        let Some(ev) = ev else { break };
+        pane.on_event(ev, now);
+        if matches!(pane.state, State::Live(_)) {
+            break;
+        }
+    }
+    // Complete initial paint.
+    pane.on_output(Output::Data(b"initial\x1b[?9001l".to_vec()), now);
+    assert!(pane.is_painted());
+
+    // Open a synchronized output frame with incomplete pre-resize bytes.
+    pane.on_output(Output::Data(b"\x1b[?2026hSTALE_PRE_RESIZE".to_vec()), now);
+    assert!(pane.sync_output.holding());
+
+    // Observer resize must clear pre-resize sync_output immediately and arm Repaint.
+    pane.on_output(Output::Resize { cols: 60, rows: 20 }, now);
+    assert!(
+        !pane.sync_output.holding(),
+        "Output::Resize must clear pre-resize SyncOutput"
+    );
+
+    // Replacement repaint arrives followed in the SAME chunk by an open `?2026h`
+    // live frame: the repaint lands immediately without stalling or leaking
+    // STALE_PRE_RESIZE, while the post-marker live frame stays held in SyncOutput.
+    pane.on_output(
+        Output::Data(b"\x18\x1b[!p\x1b[H\x1b[2JRESIZED_OK\x1b[?9001l\x1b[?2026hHELD_LIVE".to_vec()),
+        now,
+    );
+    let text = pane
+        .vt()
+        .unwrap()
+        .frame(0)
+        .unwrap()
+        .rows
+        .iter()
+        .flat_map(|r| r.cells.iter().map(|c| c.text.as_str()))
+        .collect::<String>();
+    assert!(text.contains("RESIZED_OK"), "repaint landed: {text:?}");
+    assert!(
+        !text.contains("STALE_PRE_RESIZE"),
+        "pre-resize sync bytes must not contaminate repaint: {text:?}"
+    );
+    assert!(
+        !text.contains("HELD_LIVE"),
+        "post-marker ?2026h live frame must be held by SyncOutput: {text:?}"
+    );
+    assert!(pane.sync_output.holding());
+
+    // Closing `?2026l` releases the held live frame.
+    pane.on_output(Output::Data(b"\x1b[?2026l".to_vec()), now);
+    assert!(!pane.sync_output.holding());
+    let after = pane
+        .vt()
+        .unwrap()
+        .frame(0)
+        .unwrap()
+        .rows
+        .iter()
+        .flat_map(|r| r.cells.iter().map(|c| c.text.as_str()))
+        .collect::<String>();
+    assert!(
+        after.contains("HELD_LIVE"),
+        "released live frame: {after:?}"
+    );
+}
+
+#[tokio::test]
+async fn observer_resize_preserves_cursor_and_palette_from_open_sync_frame_and_drops_partial_marker()
+ {
+    use crate::testcore;
+    use hc_proto::client::{Attach, Output};
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
+
+    let (ev_tx, mut ev_rx) = mpsc::channel(32);
+    let (accept_tx, mut accept_rx) = mpsc::channel(4);
+    let open: OpenAttach = Arc::new(move |params| {
+        let accept_tx = accept_tx.clone();
+        Box::pin(async move {
+            let (core, read, write) = testcore::pair(64 * 1024);
+            accept_tx.send(core).await.expect("accept");
+            Attach::open(read, write, None, &params).await
+        })
+    });
+    let mut pane = Pane::new(ev_tx, open);
+    pane.want(Some(Spec {
+        terminal: "t1".into(),
+        role: Role::Observe,
+    }));
+    let mut core = tokio::time::timeout(Duration::from_secs(5), accept_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    core.serve_attach(testcore::attach_result(
+        1,
+        testcore::minimal_terminal(),
+        true,
+    ))
+    .await;
+    let now = Instant::now();
+    while let Ok(ev) = tokio::time::timeout(Duration::from_secs(2), ev_rx.recv()).await {
+        let Some(ev) = ev else { break };
+        pane.on_event(ev, now);
+        if matches!(pane.state, State::Live(_)) {
+            break;
+        }
+    }
+    pane.on_output(Output::Data(b"initial\x1b[?9001l".to_vec()), now);
+    assert!(pane.is_painted());
+
+    // Open a `?2026h` frame containing a bar cursor + palette color 1 change +
+    // partial text + a trailing incomplete `?2026` marker prefix.
+    let held = pane.on_output(
+        Output::Data(b"\x1b[?2026h\x1b[5 q\x1b]4;1;#345678\x07STALE_PRE_RESIZE\x1b[?20".to_vec()),
+        now,
+    );
+    assert!(!held, "open ?2026h frame must stay held");
+    assert!(pane.sync_output.holding());
+
+    // Observer resize settles complete held state into the VT ahead of
+    // Repaint::new() without presenting an intermediate frame.
+    let drew_intermediate = pane.on_output(Output::Resize { cols: 60, rows: 20 }, now);
+    assert!(
+        !drew_intermediate,
+        "observer resize must not present an intermediate pre-repaint frame"
+    );
+    assert!(!pane.sync_output.holding());
+
+    // Replacement repaint starts in chunk 1 (still Waiting -> Held), then
+    // finishes at `?9001l` followed by an open live `?2026h` frame.
+    assert!(
+        !pane.on_output(Output::Data(b"\x18\x1b[!p\x1b[H\x1b[2J".to_vec()), now),
+        "incomplete replacement paint chunk stays held"
+    );
+    assert!(
+        pane.on_output(
+            Output::Data(b"RESIZED_OK\x1b[?9001l\x1b[?2026hHELD_LIVE".to_vec()),
+            now,
+        ),
+        "completed replacement paint presents"
+    );
+
+    let frame = pane.vt().unwrap().frame(0).unwrap();
+    let text: String = frame
+        .rows
+        .iter()
+        .flat_map(|r| r.cells.iter().map(|c| c.text.as_str()))
+        .collect();
+    assert!(text.contains("RESIZED_OK"), "repaint landed: {text:?}");
+    assert!(
+        !text.contains("STALE_PRE_RESIZE"),
+        "stale pre-resize text must be cleared by replacement paint: {text:?}"
+    );
+    assert!(
+        !text.contains("HELD_LIVE"),
+        "post-?9001 ?2026h live frame must remain isolated in SyncOutput: {text:?}"
+    );
+    assert_eq!(
+        frame.cursor.shape,
+        hc_vt::CursorShape::Bar,
+        "cursor shape set inside pre-resize ?2026h frame must survive DECSTR"
+    );
+    assert_eq!(
+        frame.colors.palette[1],
+        hc_vt::Rgb {
+            r: 0x34,
+            g: 0x56,
+            b: 0x78,
+        },
+        "palette override set inside pre-resize ?2026h frame must survive DECSTR"
+    );
+    assert!(pane.sync_output.holding());
+}

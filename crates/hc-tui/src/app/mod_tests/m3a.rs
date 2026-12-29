@@ -62,9 +62,12 @@ async fn dialog_text_and_paste_never_reach_the_program_and_fit_mobile() {
 async fn confirmed_write_survives_older_watcher_and_pending_focus_does_not_roll_back() {
     let mut app = app_with_spaces(&[("t1", "work"), ("t2", "work")]);
     pending(&mut app);
-    app.pending_actions = 2;
-    app.on_operation(Some(Ok(crate::operations::Outcome::Written(Box::new(
-        Written {
+    app.register_test_action(crate::operations::ActionId(1), "id-host-a", true);
+    app.register_test_action(crate::operations::ActionId(2), "id-host-a", true);
+    app.on_operation(Some(crate::operations::Completion {
+        id: crate::operations::ActionId(1),
+        core: "id-host-a".into(),
+        result: Ok(crate::operations::Outcome::Written(Box::new(Written {
             core: "id-host-a".into(),
             document: crate::structure::Document::decode(json!({"schema":1,"focus":"t2"})).unwrap(),
             version: 5,
@@ -74,8 +77,8 @@ async fn confirmed_write_survives_older_watcher_and_pending_focus_does_not_roll_
                 ..Default::default()
             },
             herdr_app_warning: None,
-        },
-    )))));
+        }))),
+    }));
     assert_eq!(app.focused.as_deref(), Some("t1"));
     app.view.documents_mut().insert(
         super::super::shared::key(),
@@ -87,7 +90,11 @@ async fn confirmed_write_survives_older_watcher_and_pending_focus_does_not_roll_
     );
     app.retain_confirmed_layout();
     assert_eq!(app.view.documents[&super::super::shared::key()].version, 5);
-    app.on_operation(Some(Ok(crate::operations::Outcome::Done)));
+    app.on_operation(Some(crate::operations::Completion {
+        id: crate::operations::ActionId(2),
+        core: "id-host-a".into(),
+        result: Ok(crate::operations::Outcome::Done),
+    }));
     app.reconcile_published_view();
     assert_eq!(app.focused.as_deref(), Some("t2"));
     app.view.core.as_mut().unwrap().id = "replacement".into();

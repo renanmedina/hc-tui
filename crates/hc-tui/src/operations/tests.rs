@@ -43,6 +43,7 @@ pub(super) fn edit(change: Change) -> Edit {
 
 pub(super) fn request(action: Action) -> Request {
     Request {
+        id: ActionId(1),
         core: "core-fake-1".into(),
         action,
     }
@@ -91,6 +92,7 @@ async fn cas_conflict_rereads_and_rebases_without_losing_another_clients_split()
         .await
         .unwrap()
         .unwrap()
+        .result
         .unwrap()
         .unwrap_written();
     assert_eq!(written.version, 7);
@@ -116,6 +118,7 @@ async fn ambiguous_write_dies_without_reconnect_or_replay() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .err()
         .unwrap();
     assert!(error.contains("not replayed"));
@@ -147,6 +150,7 @@ async fn unknown_layout_schema_blocks_close_before_terminal_kill() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .err()
         .unwrap();
     assert!(error.contains("Unsupported"));
@@ -162,6 +166,7 @@ async fn a_changed_core_cannot_receive_a_stale_mutation() {
     });
     store
         .submit(Request {
+            id: ActionId(1),
             core: "older-core".into(),
             action: Action::Edit(edit(Change::Focus("t1".into()))),
         })
@@ -170,6 +175,7 @@ async fn a_changed_core_cannot_receive_a_stale_mutation() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .err()
         .unwrap();
     assert!(error.contains("identity changed"));
@@ -206,6 +212,7 @@ async fn a_cancelled_send_is_a_refusal_never_a_success() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .err()
         .expect("a cancelled send is never a success");
     assert_eq!(error, "Send cancelled; nothing was typed. Send it again.");
@@ -236,6 +243,7 @@ async fn an_other_send_failure_keeps_the_core_word() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .err()
         .unwrap();
     assert!(error.contains("blocked"), "{error}");
@@ -313,10 +321,16 @@ async fn an_image_upload_uses_acknowledged_pieces_when_offered() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .unwrap();
     match outcome {
-        Outcome::Put { terminal, path } => {
+        Outcome::Put {
+            terminal,
+            created_ms,
+            path,
+        } => {
             assert_eq!(terminal, "t7");
+            assert_eq!(created_ms, 1_700_000_000_000);
             assert_eq!(path, "/home/user/i.png");
         }
         _ => panic!("expected a Put outcome"),
@@ -375,6 +389,7 @@ async fn a_refused_piece_aborts_the_transfer() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .err()
         .expect("a refused piece is a failure");
     assert!(error.contains("unavailable"), "{error}");
@@ -412,10 +427,16 @@ async fn an_image_upload_falls_back_to_one_put_without_the_capability() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .unwrap();
     match outcome {
-        Outcome::Put { terminal, path } => {
+        Outcome::Put {
+            terminal,
+            created_ms,
+            path,
+        } => {
             assert_eq!(terminal, "t7");
+            assert_eq!(created_ms, 1_700_000_000_000);
             assert_eq!(path, "/home/user/i.png");
         }
         _ => panic!("expected a Put outcome"),
@@ -516,4 +537,153 @@ fn primitive_edits_preserve_concurrent_splits_and_opaque_metadata() {
             .contains(&"t1".into())
     );
     assert_eq!(document.extra["future"], json!([1, 2, 3]));
+}
+
+#[test]
+fn is_gone_only_matches_typed_not_found_and_removed_rpc_errors() {
+    use hc_proto::client::CallError;
+    use hc_proto::jsonrpc::RpcError;
+    assert!(super::rpc::is_gone(&CallError::Rpc(RpcError::new(
+        -32000,
+        "not_found",
+        "no such terminal",
+        ""
+    ))));
+    assert!(super::rpc::is_gone(&CallError::Rpc(RpcError::new(
+        -32000, "removed", "gone", ""
+    ))));
+    assert!(!super::rpc::is_gone(&CallError::Rpc(RpcError::new(
+        -32000,
+        "internal",
+        "file was removed or not_found in message text",
+        ""
+    ))));
+    assert!(!super::rpc::is_gone(&CallError::Timeout));
+    assert!(!super::rpc::is_gone(&CallError::Closed));
+    assert!(!super::rpc::is_gone(&CallError::Protocol("removed".into())));
+}
+
+#[tokio::test]
+async fn transfer_and_worktree_lanes_do_not_block_interactive_edits_and_preserve_action_ids() {
+    let (core, read, write) = testcore::pair(65536);
+    let wire = Arc::new(Mutex::new(Some((read, write))));
+    let open = hc_proto::client::shared_rpc_with(move || {
+        let (read, write) = wire.lock().unwrap().take().expect("shared single wire");
+        Box::pin(Client::open(read, write, None))
+    });
+    let mut store = Store::new(open);
+    let mutation = edit(Change::Focus("t1".into()));
+
+    let server = tokio::spawn(async move {
+        let mut core = core;
+        hello(
+            &mut core,
+            &[
+                "doc.get",
+                "doc.set",
+                "terminal.get",
+                "terminal.put",
+                "machine.exec",
+            ],
+        )
+        .await;
+        // Read the first request from each of the 3 lanes in any arrival order.
+        let mut held_put_get = None;
+        let mut held_wt_exec = None;
+        let mut doc_get_id = None;
+        while held_put_get.is_none() || held_wt_exec.is_none() || doc_get_id.is_none() {
+            let req = core.read_request().await;
+            match req["method"].as_str() {
+                Some("terminal.get") => held_put_get = Some(req["id"].clone()),
+                Some("machine.exec") => held_wt_exec = Some(req["id"].clone()),
+                Some("doc.get") => doc_get_id = Some(req["id"].clone()),
+                other => panic!("unexpected method {other:?}"),
+            }
+        }
+        // Complete the interactive Edit while PutImage and WorktreePrepare are still held.
+        core.reply(&doc_get_id.unwrap(), json!({"version": 1, "value": null}))
+            .await;
+        let write = next(&mut core, "doc.set").await;
+        core.reply(&write["id"], json!({"version": 2})).await;
+
+        // Now fail the held WorktreePrepare and finish the held PutImage.
+        let err = json!({"jsonrpc":"2.0","id":held_wt_exec.unwrap(),
+            "error":{"code":-32000,"message":"denied","data":{"kind":"permission_denied"}}});
+        core.send(&Frame::data(0, serde_json::to_vec(&err).unwrap()).encode())
+            .await;
+
+        let mut term = testcore::minimal_terminal();
+        term["address"] = json!("t7");
+        term["created_ms"] = json!(42);
+        core.reply(&held_put_get.unwrap(), term).await;
+        let put = next(&mut core, "terminal.put").await;
+        core.reply(&put["id"], json!({"path": "/tmp/p.png"})).await;
+    });
+
+    store
+        .submit(Request {
+            id: ActionId(10),
+            core: "core-fake-1".into(),
+            action: Action::PutImage {
+                terminal: "t7".into(),
+                created_ms: 42,
+                name: "clipboard.png".into(),
+                bytes: b"png".to_vec(),
+                pieces: false,
+            },
+        })
+        .unwrap();
+    store
+        .submit(Request {
+            id: ActionId(11),
+            core: "core-fake-1".into(),
+            action: Action::WorktreePrepare {
+                kind: WorktreeKind::New,
+                workspace_id: "ws-1".into(),
+                machine: None,
+                folder: "/home/user/repo".into(),
+                directory: String::new(),
+                home: None,
+            },
+        })
+        .unwrap();
+    store
+        .submit(Request {
+            id: ActionId(12),
+            core: "core-fake-1".into(),
+            action: Action::Edit(mutation),
+        })
+        .unwrap();
+
+    // Interactive edit MUST complete first while Transfer & Worktree are blocked.
+    let first = tokio::time::timeout(testcore::DEADLINE, store.results.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.id, ActionId(12));
+    assert_eq!(first.result.unwrap().unwrap_written().version, 2);
+
+    // Remaining two completions arrive with their exact explicit ActionIds.
+    let mut seen = BTreeMap::new();
+    for _ in 0..2 {
+        let done = tokio::time::timeout(testcore::DEADLINE, store.results.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        seen.insert(done.id, done.result);
+    }
+    assert!(seen[&ActionId(11)].is_err());
+    match seen[&ActionId(10)].as_ref().unwrap() {
+        Outcome::Put {
+            terminal,
+            created_ms,
+            path,
+        } => {
+            assert_eq!(terminal, "t7");
+            assert_eq!(*created_ms, 42);
+            assert_eq!(path, "/tmp/p.png");
+        }
+        _ => panic!("expected Outcome::Put for ActionId(10)"),
+    }
+    server.await.unwrap();
 }

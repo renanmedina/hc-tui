@@ -167,7 +167,6 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
- "futures-core",
  "mio",
  "parking_lot",
  "rustix",
@@ -434,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "hc-proto"
-version = "0.1.63"
+version = "0.1.65"
 dependencies = [
  "libc",
  "serde",
@@ -446,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "hc-tui"
-version = "0.1.63"
+version = "0.1.65"
 dependencies = [
  "crossterm",
  "flate2",

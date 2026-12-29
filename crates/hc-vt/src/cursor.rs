@@ -61,7 +61,12 @@ impl DecscusrTracker {
                     self.state = DecscusrParseState::Escape;
                 } else if byte.is_ascii_digit() && *collecting_first_param {
                     let digit = u16::from(byte - b'0');
-                    *first_param = Some(first_param.unwrap_or(0).saturating_mul(10) + digit);
+                    *first_param = Some(
+                        first_param
+                            .unwrap_or(0)
+                            .saturating_mul(10)
+                            .saturating_add(digit),
+                    );
                 } else if byte == b';' || byte == b':' {
                     *collecting_first_param = false;
                 } else if byte == b' ' {
@@ -88,5 +93,26 @@ impl DecscusrTracker {
     }
     pub(crate) fn revision(&self) -> u64 {
         self.revision
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_decscusr_parameter_saturates_without_overflow() {
+        let mut tracker = DecscusrTracker::default();
+        tracker.observe(b"\x1b[655351 q\x1b[9999999999 q");
+        assert!(!tracker.cursor_shape_overridden());
+        assert_eq!(tracker.revision(), 0);
+
+        tracker.observe(b"\x1b[2 q");
+        assert!(tracker.cursor_shape_overridden());
+        assert_eq!(tracker.revision(), 1);
+
+        tracker.observe(b"\x1b[0 q");
+        assert!(!tracker.cursor_shape_overridden());
+        assert_eq!(tracker.revision(), 2);
     }
 }

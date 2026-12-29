@@ -134,6 +134,29 @@ impl From<io::Error> for Error {
     }
 }
 
+impl Error {
+    pub(crate) fn clone_for_fanout(&self) -> Self {
+        match self {
+            Error::Io(e) => Error::Io(io::Error::new(e.kind(), e.to_string())),
+            Error::Spawn { program, source } => Error::Spawn {
+                program: program.clone(),
+                source: io::Error::new(source.kind(), source.to_string()),
+            },
+            Error::Exit {
+                kind,
+                target,
+                status,
+                stderr_tail,
+            } => Error::Exit {
+                kind: *kind,
+                target: target.clone(),
+                status: *status,
+                stderr_tail: stderr_tail.clone(),
+            },
+        }
+    }
+}
+
 /// Opens a connection for a resolved [`Endpoint`]. `program_override` overrides
 /// the remote transport executable (`ssh` or `docker`) — tests inject a
 /// scripted helper; production passes `None`. Each SSH call opens its own

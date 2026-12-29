@@ -9,6 +9,9 @@ use std::time::Duration;
 fn pending(app: &mut App) {
     app.open_attach = Arc::new(|_| Box::pin(std::future::pending()));
     app.pane = pane::Pane::new(app.pane_tx.clone(), app.open_attach.clone());
+    if app.operations.is_none() {
+        app.set_operations(Arc::new(|| Box::pin(std::future::pending())));
+    }
 }
 
 fn mouse(kind: MouseEventKind, col: u16, row: u16) -> MouseInput {

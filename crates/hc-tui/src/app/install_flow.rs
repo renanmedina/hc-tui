@@ -20,11 +20,51 @@ const GRACE: Duration = Duration::from_secs(2);
 /// The spinner frame time (spec 5.3 mockup).
 const FRAME: Duration = Duration::from_millis(180);
 
-pub(crate) type SpawnFn = Arc<
-    dyn Fn(&Plan, tokio::sync::mpsc::Sender<UpdateEvent>, u64) -> Result<i32, String> + Send + Sync,
->;
+#[cfg(test)]
 pub(crate) type SignalFn = Arc<dyn Fn(i32, i32) + Send + Sync>;
-pub(crate) type AliveFn = Arc<dyn Fn(i32) -> bool + Send + Sync>;
+
+/// Owned handle for one running installer pipeline, encapsulating process
+/// group cancellation and `SIGKILL` escalation inside the supervisor.
+pub(crate) enum InstallProcess {
+    Supervised(update_run::GroupHandle),
+    #[cfg(test)]
+    Mock {
+        pgid: i32,
+        signal: SignalFn,
+    },
+}
+
+impl InstallProcess {
+    fn cancel(&self, grace: Duration) {
+        match self {
+            Self::Supervised(handle) => handle.cancel(grace),
+            #[cfg(test)]
+            Self::Mock { pgid, signal } => signal(*pgid, libc::SIGTERM),
+        }
+    }
+
+    fn cancel_sync(&self) {
+        match self {
+            Self::Supervised(handle) => handle.cancel_sync(),
+            #[cfg(test)]
+            Self::Mock { pgid, signal } => signal(*pgid, libc::SIGTERM),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pgid(&self) -> Option<i32> {
+        match self {
+            Self::Supervised(handle) => handle.pgid(),
+            Self::Mock { pgid, .. } => Some(*pgid),
+        }
+    }
+}
+
+pub(crate) type SpawnFn = Arc<
+    dyn Fn(&Plan, tokio::sync::mpsc::Sender<UpdateEvent>, u64) -> Result<InstallProcess, String>
+        + Send
+        + Sync,
+>;
 pub(crate) type ProbeFn = Arc<dyn Fn(PathBuf) -> BoxFut<Option<String>> + Send + Sync>;
 
 /// The installer's side effects, injectable so no test runs the real
@@ -32,18 +72,16 @@ pub(crate) type ProbeFn = Arc<dyn Fn(PathBuf) -> BoxFut<Option<String>> + Send +
 #[derive(Clone)]
 pub(crate) struct Seams {
     pub spawn: SpawnFn,
-    pub signal: SignalFn,
-    pub alive: AliveFn,
     pub probe: ProbeFn,
 }
 
 pub(crate) fn default_seams() -> Seams {
     Seams {
         spawn: Arc::new(|plan, events, generation| {
-            update_run::spawn_group(&plan.pipeline, events, generation).map_err(|e| e.to_string())
+            update_run::spawn_group(&plan.pipeline, events, generation)
+                .map(InstallProcess::Supervised)
+                .map_err(|e| e.to_string())
         }),
-        signal: Arc::new(update_run::signal_group),
-        alive: Arc::new(update_run::group_alive),
         probe: Arc::new(|bin| Box::pin(update_run::probe_version(bin))),
     }
 }
@@ -55,7 +93,7 @@ pub(crate) struct Install {
     pub started: Instant,
     pub finished: Option<Instant>,
     pub step: Step,
-    pub pgid: Option<i32>,
+    pub process: Option<InstallProcess>,
     pub tail: Vec<String>,
     pub reason: Option<String>,
     pub verified: Option<String>,
@@ -105,8 +143,8 @@ impl App {
         self.install_generation += 1;
         let generation = self.install_generation;
         let spawned = (self.seams.spawn)(&plan, self.update_tx.clone(), generation);
-        let (step, pgid, reason) = match spawned {
-            Ok(pgid) => (Step::Running, Some(pgid), None),
+        let (step, process, reason) = match spawned {
+            Ok(process) => (Step::Running, Some(process), None),
             Err(error) => (
                 Step::Failed,
                 None,
@@ -122,7 +160,7 @@ impl App {
             started: Instant::now(),
             finished: (step == Step::Failed).then(Instant::now),
             step,
-            pgid,
+            process,
             tail: Vec::new(),
             reason,
             verified: None,
@@ -139,25 +177,34 @@ impl App {
     }
 
     /// `esc cancel`: SIGTERM to the whole group, SIGKILL after the
-    /// grace if it lingers, and back to the notes card.
+    /// grace if it lingers (serialized inside the process supervisor),
+    /// and back to the notes card.
     pub(super) fn cancel_install(&mut self) {
         let Some(install) = self.install.take() else {
             return;
         };
-        if let Some(pgid) = install.pgid {
-            (self.seams.signal)(pgid, libc::SIGTERM);
-            let (alive, signal) = (
-                Arc::clone(&self.seams.alive),
-                Arc::clone(&self.seams.signal),
-            );
-            tokio::spawn(async move {
-                update_run::reap_after(pgid, GRACE, |p| alive(p), |p, s| signal(p, s)).await;
-            });
+        if let Some(process) = install.process {
+            process.cancel(GRACE);
         }
         if let Some(modal) = self.update_modal.as_mut() {
             modal.phase = Phase::Opened;
         }
         self.sched.mark_dirty(Instant::now());
+    }
+
+    /// Best-effort teardown when `App` drops while the installer pipeline is
+    /// still running: asks the supervisor to signal `SIGTERM` if the child is
+    /// still unreaped, without touching the Tokio runtime and never signalling
+    /// a completed or already-reaped run whose PGID could have been recycled.
+    pub(super) fn cancel_install_on_drop(&mut self) {
+        let Some(install) = self.install.take() else {
+            return;
+        };
+        if install.step == Step::Running
+            && let Some(process) = install.process
+        {
+            process.cancel_sync();
+        }
     }
 
     /// Installer output, the exit status and the version check, for the
@@ -179,6 +226,7 @@ impl App {
                 generation,
                 code: Some(0),
             } if generation == install.generation => {
+                install.process = None;
                 install.step = Step::Verifying;
                 let bin = install.plan.bin.clone();
                 let probe = Arc::clone(&self.seams.probe);
@@ -195,6 +243,7 @@ impl App {
                 None
             }
             UpdateEvent::Exited { generation, code } if generation == install.generation => {
+                install.process = None;
                 let reason = match code {
                     Some(code) => format!("installer exited with status {code}"),
                     None => "installer was stopped by a signal".to_owned(),

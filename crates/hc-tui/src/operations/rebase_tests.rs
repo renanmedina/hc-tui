@@ -134,7 +134,8 @@ async fn stale_split_placement_is_rejected_before_terminal_run() {
     let result = tokio::time::timeout(testcore::DEADLINE, store.results.recv())
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .result;
     assert!(result.is_err());
     server.await.unwrap();
 }

@@ -69,6 +69,7 @@ mod navigator;
 mod notices;
 pub(crate) mod notifications;
 mod notifications_focus;
+mod overlay;
 mod pane;
 mod pane_geometry;
 mod pane_mouse;
@@ -275,10 +276,19 @@ pub struct App {
     worktree_pending: Option<worktree::WorktreeStep>,
     /// The core and endpoint the running worktree action started on.
     worktree_origin: Option<worktree::WorktreeOrigin>,
-    /// Store requests submitted / answered, in order: ties a result to
-    /// the request that produced it.
+    /// Monotonic counter issuing [`crate::operations::ActionId`] for each
+    /// submitted store request so out-of-order multi-lane completions correlate
+    /// explicitly by id.
     actions_submitted: u64,
-    actions_completed: u64,
+    /// Monotonic generation incremented each time `set_operations` installs a
+    /// new [`crate::operations::Store`], fencing out completions from replaced
+    /// stores.
+    store_generation: u64,
+    /// Accepted in-flight requests keyed by [`crate::operations::ActionId`],
+    /// recording each action's submitting core id, store generation, execution
+    /// lane, and whether it mutates the shared layout document.
+    outstanding_actions:
+        std::collections::BTreeMap<crate::operations::ActionId, shared::OutstandingAction>,
     /// The remove action's close-and-wait state between the confirm and
     /// the git removal.
     worktree_remove_wait: Option<worktree_remove::RemoveWait>,
@@ -318,6 +328,10 @@ pub struct App {
     popup: Option<popup::PopupState>,
     /// Geometry for a `terminal.run` still in flight for a popup.
     popup_pending: Option<popup::PopupPending>,
+    /// Popup `ActionId`s explicitly cancelled by `Esc` while pending so a late
+    /// `Outcome::Ran` kills the orphaned remote popup terminal instead of
+    /// attaching or leaking it.
+    cancelled_popup_actions: std::collections::BTreeSet<crate::operations::ActionId>,
     /// Pressed keys intercepted on behalf of a persistent float — their
     /// releases must not reach the program either.
     popup_key_suppress: std::collections::HashSet<hc_vt::Key>,
@@ -445,6 +459,10 @@ pub struct App {
     /// Overflow of replayed input (e.g. a long paste held behind an image
     /// read) drained through the main loop's fairness/backpressure path.
     deferred_replay: std::collections::VecDeque<UiEvent>,
+    /// Expected target kind/address for in-flight `PutImage` actions so
+    /// completion never pastes across pane/popup target kinds.
+    pending_image_targets:
+        std::collections::BTreeMap<crate::operations::ActionId, image_paste::ImagePasteTarget>,
     /// Last frame's clickable rects.
     pub(crate) hit_map: ShellHitMap,
     /// OSC 8 hyperlinks composed during the latest `draw`, handed to the

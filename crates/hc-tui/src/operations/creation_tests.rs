@@ -117,6 +117,7 @@ async fn creation_uses_cas_agreed_adoption_and_preserves_foreign_labels() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .unwrap()
         .unwrap_written();
     assert_eq!(written.version, 3);
@@ -221,6 +222,7 @@ async fn creation_reuses_a_stored_tab_carried_only_by_a_current_member() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .unwrap()
         .unwrap_written();
     assert_eq!(written.version, 3);
@@ -292,6 +294,7 @@ async fn replaced_close_target_is_checked_before_kill() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .err()
         .unwrap();
     assert!(error.contains("replaced"));
@@ -394,6 +397,7 @@ async fn close_rechecks_foreign_membership_before_terminal_kill() {
         .await
         .unwrap()
         .unwrap()
+        .result
         .err()
         .unwrap();
     assert!(error.contains("moved"));

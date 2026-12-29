@@ -240,7 +240,7 @@ async fn leaving_a_tab_keeps_the_lease_through_the_first_frame() {
     app.focus_pane("t1".into());
     app.sync_observers();
     // No core acknowledges layout writes here; settle them by hand.
-    app.pending_actions = 0;
+    app.clear_test_actions();
     // After the focus change: it marks the frame dirty at the real now.
     let now = Instant::now();
     let draw = |app: &mut App, term: &mut Terminal<TestBackend>, tick: u64| {
@@ -306,14 +306,14 @@ async fn a_new_size_lease_waits_until_the_layout_write_settles() {
     app.refresh_projection();
     app.sync_observers();
 
-    app.pending_actions = 1;
+    app.register_test_action(crate::operations::ActionId(1), "id-host-a", true);
     draw(&mut app, &mut term, 0);
     assert!(
         !app.size_leases.contains_key("t1"),
         "no lease may open before its size is known"
     );
 
-    app.pending_actions = 0;
+    app.clear_test_actions();
     draw(&mut app, &mut term, 1);
     assert_ne!(app.size_leases["t1"].allocated_size(), (80, 24));
 }

@@ -5,8 +5,10 @@
 //! connect (and its one `hello`), a dead connection is rebuilt once by
 //! the next open, and the last attach's end closes it all.
 
-use super::conn::Conn;
+use super::conn::{Conn, Ticket};
 use super::error::AttachError;
+use crate::client::error::CallError;
+use crate::client::single_flight::SingleFlight;
 use crate::codec::{Reader, Writer};
 use crate::endpoint::{CorePin, Endpoint};
 use crate::terminal::AttachParams;
@@ -14,11 +16,23 @@ use crate::transport::{Guard, ReadHalf, WriteHalf};
 use std::ffi::OsString;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use tokio::sync::OnceCell;
+use std::sync::{Arc, Weak};
 
 use super::Attach;
-use crate::client::lock;
+
+/// One published attach connection paired with a shared temporary claim ticket.
+///
+/// The single-flight slot itself holds only a [`Weak<Conn>`] while this shared
+/// outcome holds an `Arc<Ticket>` inside the `watch` channel for in-flight
+/// waiters. If every waiter cancels after publication and before claiming its
+/// own [`Ticket`], all `watch::Receiver`s drop, this lease drops to zero, and
+/// `Conn::leave()` tears down the unclaimed transport automatically even while
+/// [`AttachConn`] stays alive.
+#[derive(Clone)]
+struct PublishedConn {
+    conn: Arc<Conn>,
+    _lease: Arc<Ticket>,
+}
 
 /// A lazily connected shared attach connection for one endpoint: clone it
 /// freely, every `attach` rides the same framed connection — one
@@ -29,12 +43,11 @@ use crate::client::lock;
 /// endpoints where the connect itself is expensive, like ssh.
 #[derive(Clone)]
 pub struct AttachConn {
-    inner: Arc<Inner>,
+    flight: Arc<SingleFlight<PublishedConn, AttachError, ConnectConfig, Weak<Conn>>>,
 }
 
-struct Inner {
+struct ConnectConfig {
     connect: Connect,
-    slot: Mutex<Stage>,
     /// Counts every connection this registry opens.
     stats: Arc<crate::stats::ConnStats>,
 }
@@ -70,12 +83,48 @@ enum Connect {
     },
 }
 
-/// Single-flight connect state: `Connecting` keeps one `OnceCell` so every
-/// concurrent open waits on the same in-flight connect.
-enum Stage {
-    Empty,
-    Connecting(Arc<OnceCell<Arc<Conn>>>),
-    Live(Arc<Conn>),
+impl ConnectConfig {
+    fn core_pin(&self) -> Option<&CorePin> {
+        match &self.connect {
+            Connect::Endpoint { endpoint, .. } => endpoint.core_pin(),
+            Connect::Injected { core_pin, .. } => core_pin.as_ref(),
+        }
+    }
+
+    async fn open(&self) -> Result<PublishedConn, AttachError> {
+        crate::client::check_core_pin_drifted(self.core_pin())?;
+        let conn = match &self.connect {
+            Connect::Endpoint {
+                endpoint,
+                ssh_program,
+            } => Conn::connect(endpoint, ssh_program.as_deref(), &self.stats).await?,
+            Connect::Injected {
+                connector,
+                core_pin,
+                post_negotiate,
+            } => {
+                let parts = connector().await?;
+                let conn = Conn::negotiate(
+                    Reader::new(parts.read),
+                    Writer::new(parts.write),
+                    parts.guard,
+                    core_pin.as_ref(),
+                )
+                .await?;
+                if let Some(hook) = post_negotiate {
+                    hook().await;
+                }
+                conn
+            }
+        };
+        let lease = conn
+            .try_claim()
+            .ok_or(AttachError::Open(crate::client::Error::Closed))?;
+        Ok(PublishedConn {
+            conn,
+            _lease: Arc::new(lease),
+        })
+    }
 }
 
 /// The halves an injected connector hands the connection.
@@ -113,28 +162,31 @@ impl AttachConn {
         stats: Arc<crate::stats::ConnStats>,
     ) -> AttachConn {
         AttachConn {
-            inner: Arc::new(Inner {
+            flight: Arc::new(SingleFlight::new(ConnectConfig {
                 connect: Connect::Endpoint {
                     endpoint,
                     ssh_program,
                 },
-                slot: Mutex::new(Stage::Empty),
                 stats,
-            }),
+            })),
         }
     }
 
     /// The transport counters this connection reports into.
     pub fn stats(&self) -> Arc<crate::stats::ConnStats> {
-        Arc::clone(&self.inner.stats)
+        Arc::clone(&self.flight.connect().stats)
     }
 
     /// What the live connection holds right now, for diagnostics.
     pub fn gauges(&self) -> AttachGauges {
-        match &*lock(&self.inner.slot) {
-            Stage::Live(conn) => conn.gauges(),
-            _ => AttachGauges::default(),
-        }
+        self.flight
+            .with_live(|weak| {
+                weak.upgrade()
+                    .filter(|conn| !conn.dead())
+                    .map(|conn| conn.gauges())
+            })
+            .flatten()
+            .unwrap_or_default()
     }
 
     /// A shared attach connection whose transports come from `connect`
@@ -146,15 +198,14 @@ impl AttachConn {
         Fut: Future<Output = Result<ConnectParts, AttachError>> + Send + 'static,
     {
         AttachConn {
-            inner: Arc::new(Inner {
+            flight: Arc::new(SingleFlight::new(ConnectConfig {
                 connect: Connect::Injected {
                     connector: Arc::new(move || Box::pin(connect())),
                     core_pin: None,
                     post_negotiate: None,
                 },
-                slot: Mutex::new(Stage::Empty),
                 stats: Arc::default(),
-            }),
+            })),
         }
     }
 
@@ -175,135 +226,102 @@ impl AttachConn {
         HFut: Future<Output = ()> + Send + 'static,
     {
         AttachConn {
-            inner: Arc::new(Inner {
+            flight: Arc::new(SingleFlight::new(ConnectConfig {
                 connect: Connect::Injected {
                     connector: Arc::new(move || Box::pin(connect())),
                     core_pin: Some(core_pin),
                     post_negotiate: Some(Arc::new(move || Box::pin(post_negotiate()))),
                 },
-                slot: Mutex::new(Stage::Empty),
                 stats: Arc::default(),
-            }),
+            })),
         }
     }
 
     fn core_pin(&self) -> Option<&CorePin> {
-        match &self.inner.connect {
-            Connect::Endpoint { endpoint, .. } => endpoint.core_pin(),
-            Connect::Injected { core_pin, .. } => core_pin.as_ref(),
-        }
+        self.flight.connect().core_pin()
     }
 
     /// One attach on the shared connection. The returned `Attach` is the
     /// same handle a dedicated [`Attach::connect`] returns: same API,
     /// same guarantees, only its channel is its own.
+    ///
+    /// If the cached connection transitioned to `Closing` before a claim
+    /// could be taken (for example, the previous last attach detached right
+    /// as this open arrived), rebuild once before sending anything on the wire.
+    /// An already-sent `terminal.attach` request is never replayed.
     pub async fn attach(&self, params: &AttachParams) -> Result<Attach, AttachError> {
-        let conn = self.conn().await?;
-        crate::client::check_core_pin_drifted(self.core_pin())?;
-        match conn.attach(params).await {
-            Err(err) => Err(conn.diagnose(err).await),
-            ok => ok,
+        for attempt in 0..2 {
+            let published = self.conn().await?;
+            crate::client::check_core_pin_drifted(self.core_pin())?;
+            let Some(ticket) = published.conn.try_claim() else {
+                let conn = Arc::clone(&published.conn);
+                drop(published);
+                if attempt == 0 {
+                    continue;
+                }
+                return Err(conn.diagnose(AttachError::Call(CallError::Closed)).await);
+            };
+            let conn = Arc::clone(&published.conn);
+            // Ownership transferred to `ticket`; drop the temporary publication
+            // claim so the connection's claim count reflects only real attaches.
+            drop(published);
+            return match conn.attach_with_ticket(ticket, params).await {
+                Err(err) => Err(conn.diagnose(err).await),
+                ok => ok,
+            };
         }
+        unreachable!("loop returns on attempt 0 or 1")
     }
 
     /// Test access: entries in the live connection's channel table.
     #[doc(hidden)]
     pub fn channel_map_len(&self) -> usize {
-        match &*lock(&self.inner.slot) {
-            Stage::Live(conn) => conn.channel_map_len(),
-            _ => 0,
-        }
+        self.flight
+            .with_live(|weak| {
+                weak.upgrade()
+                    .filter(|conn| !conn.dead())
+                    .map(|conn| conn.channel_map_len())
+            })
+            .flatten()
+            .unwrap_or(0)
     }
 
     /// Test access: attach calls registered on the live connection.
     #[doc(hidden)]
     pub fn attach_call_count(&self) -> usize {
-        match &*lock(&self.inner.slot) {
-            Stage::Live(conn) => conn.attach_call_count(),
-            _ => 0,
-        }
+        self.flight
+            .with_live(|weak| {
+                weak.upgrade()
+                    .filter(|conn| !conn.dead())
+                    .map(|conn| conn.attach_call_count())
+            })
+            .flatten()
+            .unwrap_or(0)
     }
 
-    /// The live shared connection, or one freshly established. The
-    /// `OnceCell` makes a burst of opens share a single connect —
-    /// including the reconnect many panes trigger after a death.
-    async fn conn(&self) -> Result<Arc<Conn>, AttachError> {
-        let cell = {
-            let mut slot = lock(&self.inner.slot);
-            if let Err(err) = crate::client::check_core_pin_drifted(self.core_pin()) {
-                if matches!(&*slot, Stage::Live(_)) {
-                    *slot = Stage::Empty;
-                }
-                return Err(AttachError::Open(err));
-            }
-            match &*slot {
-                Stage::Live(conn) if !conn.dead() => return Ok(Arc::clone(conn)),
-                Stage::Live(_) | Stage::Empty => {
-                    let cell = Arc::new(OnceCell::new());
-                    *slot = Stage::Connecting(Arc::clone(&cell));
-                    cell
-                }
-                Stage::Connecting(cell) => Arc::clone(cell),
-            }
-        };
-        match cell.get_or_try_init(|| self.open()).await {
-            Ok(conn) => {
-                let drifted = {
-                    let mut slot = lock(&self.inner.slot);
-                    if let Err(err) = crate::client::check_core_pin_drifted(self.core_pin()) {
-                        if matches!(&*slot, Stage::Connecting(c) if Arc::ptr_eq(c, &cell)) {
-                            *slot = Stage::Empty;
-                        }
-                        Some(err)
-                    } else {
-                        if matches!(&*slot, Stage::Connecting(c) if Arc::ptr_eq(c, &cell)) {
-                            *slot = Stage::Live(Arc::clone(conn));
-                        }
-                        None
-                    }
-                };
-                if let Some(err) = drifted {
-                    conn.died(None, true);
-                    return Err(AttachError::Open(err));
-                }
-                Ok(Arc::clone(conn))
-            }
-            Err(err) => {
-                let mut slot = lock(&self.inner.slot);
-                if matches!(&*slot, Stage::Connecting(c) if Arc::ptr_eq(c, &cell)) {
-                    *slot = Stage::Empty;
-                }
-                Err(err)
-            }
-        }
-    }
-
-    /// One fresh shared connection.
-    async fn open(&self) -> Result<Arc<Conn>, AttachError> {
-        crate::client::check_core_pin_drifted(self.core_pin())?;
-        match &self.inner.connect {
-            Connect::Endpoint {
-                endpoint,
-                ssh_program,
-            } => Conn::connect(endpoint, ssh_program.as_deref(), &self.inner.stats).await,
-            Connect::Injected {
-                connector,
-                core_pin,
-                post_negotiate,
-            } => {
-                let parts = connector().await?;
-                let conn = Conn::negotiate(
-                    Reader::new(parts.read),
-                    Writer::new(parts.write),
-                    parts.guard,
-                    core_pin.as_ref(),
-                )
-                .await?;
-                if let Some(hook) = post_negotiate {
-                    hook().await;
-                }
-                Ok(conn)
-            }
-        }
+    /// The live shared connection, or one freshly established. Concurrent
+    /// callers share a single connect attempt on both success and failure.
+    async fn conn(&self) -> Result<PublishedConn, AttachError> {
+        self.flight
+            .get_or_connect(
+                |weak| {
+                    weak.upgrade().and_then(|conn| {
+                        let lease = conn.try_claim()?;
+                        Some(PublishedConn {
+                            conn,
+                            _lease: Arc::new(lease),
+                        })
+                    })
+                },
+                |published| Arc::downgrade(&published.conn),
+                |cfg| {
+                    crate::client::check_core_pin_drifted(cfg.core_pin()).map_err(AttachError::Open)
+                },
+                |cfg| async move { cfg.open().await },
+                AttachError::clone_for_fanout,
+                || AttachError::Open(crate::client::Error::Closed),
+                |published| published.conn.died(None, true),
+            )
+            .await
     }
 }

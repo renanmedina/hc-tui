@@ -59,11 +59,13 @@ impl App {
             if self.host_pixel_mouse_active {
                 let geometry = crate::mouse_geometry::HostGeometry::current().or_else(|| {
                     let (cw, ch) = self.host_facts.cell_px?;
+                    let width_px = u32::from(self.area.0).checked_mul(cw)?;
+                    let height_px = u32::from(self.area.1).checked_mul(ch)?;
                     crate::mouse_geometry::HostGeometry::new(
                         self.area.0,
                         self.area.1,
-                        u32::from(self.area.0) * cw,
-                        u32::from(self.area.1) * ch,
+                        width_px,
+                        height_px,
                     )
                 });
                 let Some(geometry) = geometry else {
@@ -108,11 +110,9 @@ impl App {
         {
             let (cw, ch) = vt.cell_px();
             if let Some(crate::mouse_geometry::Position::Pixels { x, y }) = pixels.and_then(|p| {
-                p.pane_position(
-                    hit.inner_rect,
-                    u32::from(hit.inner_rect.width) * cw,
-                    u32::from(hit.inner_rect.height) * ch,
-                )
+                let child_width_px = u32::from(hit.inner_rect.width).checked_mul(cw)?;
+                let child_height_px = u32::from(hit.inner_rect.height).checked_mul(ch)?;
+                p.pane_position(hit.inner_rect, child_width_px, child_height_px)
             }) {
                 input.position = MousePosition::Pixels { x, y };
             }

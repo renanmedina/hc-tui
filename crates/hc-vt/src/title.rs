@@ -12,7 +12,7 @@ impl Vt {
         if rc != ffi::SUCCESS {
             return Err(Error::Ghostty(rc));
         }
-        if title.len == 0 {
+        if title.len == 0 || title.ptr.is_null() {
             return Ok(String::new());
         }
         // Native borrowed pointer stays valid until the next mutating call.

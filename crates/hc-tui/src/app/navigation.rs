@@ -45,7 +45,8 @@ impl App {
             A::RenameWorkspace => self.rename_workspace(),
             A::CloseWorkspace => {
                 if let Some(id) = self.projection.snapshot.focused_workspace_id.clone() {
-                    self.close_workspace(&id);
+                    let endpoint_id = self.projection.active_endpoint_id.clone();
+                    self.close_workspace(&endpoint_id, &id);
                 }
             }
             _ => self.layout_action(action),

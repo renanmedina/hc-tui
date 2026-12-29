@@ -121,13 +121,14 @@ async fn popup_eats_keys_and_terminal_loss_closes_with_a_kill() {
         core.reply(&kill["id"], json!({})).await;
     });
     app.popup_pending = Some(super::super::popup::PopupPending {
+        action_id: crate::operations::ActionId(1),
         width: Some(PopupSize::Percent(80)),
         height: Some(PopupSize::Percent(80)),
         persistent: false,
         owner: String::new(),
         command: String::new(),
     });
-    app.on_popup_spawned("t9".into(), 9);
+    app.on_popup_spawned(crate::operations::ActionId(1), "t9".into(), 9);
     // Keys route to the popup attach, never the focused pane — even
     // Escape, which the reference forwards to the popup terminal.
     key(&mut app, Key::Char('x'));
@@ -158,13 +159,14 @@ async fn paste_to_popup_uses_the_terminals_paste_mode() {
     app.view.inventory_mut().replace(1, vec![t9]);
     app.reconcile_published_view();
     app.popup_pending = Some(super::super::popup::PopupPending {
+        action_id: crate::operations::ActionId(1),
         width: Some(PopupSize::Percent(80)),
         height: Some(PopupSize::Percent(80)),
         persistent: false,
         owner: String::new(),
         command: String::new(),
     });
-    app.on_popup_spawned("t9".into(), 9);
+    app.on_popup_spawned(crate::operations::ActionId(1), "t9".into(), 9);
     app.on_input(input::UiEvent::Paste(b"line-one\nline-two".to_vec()), 120);
     // The reference sends a semantic Paste to the popup target — the
     // wire must encode it under the popup terminal's ?2004 mode, not

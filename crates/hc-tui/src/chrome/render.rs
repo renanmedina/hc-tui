@@ -293,25 +293,13 @@ pub(crate) fn render_shell(
         );
     }
     if !config.mouse_capture {
-        hits.sidebar_divider = Rect::default();
-        hits.sidebar_section_divider = Rect::default();
-        hits.workspace_scrollbar = Rect::default();
-        hits.agent_scrollbar = Rect::default();
-        hits.agent_sort_toggle = Rect::default();
-        hits.new_workspace = Rect::default();
-        hits.machines.clear();
-        hits.workspaces.clear();
-        hits.agents.clear();
-        hits.endpoint_agents.clear();
-        hits.tab_scroll_left = Rect::default();
-        hits.tab_scroll_right = Rect::default();
-        hits.new_tab = Rect::default();
-        hits.update_badge = Rect::default();
-        hits.extra.sidebar_search = None;
-        hits.extra.workspace_children.clear();
-        hits.extra.mouse_badge = None;
-        hits.extra.pane_mouse_badges.clear();
-        hits.extra.popup_mouse_badge = None;
+        // Keep only `sidebar_toggle` and clear every other interactive shell
+        // hit in one shot so new hit fields cannot leak when mouse capture is off.
+        let sidebar_toggle = hits.sidebar_toggle;
+        hits = ShellHitMap {
+            sidebar_toggle,
+            ..ShellHitMap::default()
+        };
     }
     // The reveal belongs to the frame that armed it: whichever agents list
     // drew consumed it, and a sidebar that scrolls no agent list at all

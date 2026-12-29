@@ -21,15 +21,10 @@ impl App {
         } else {
             binding.matches_direct_key(&combo)
                 && !self.prefix.armed()
-                && !self.help
-                && self.file_preview.is_none()
-                && self.dialog.is_none()
-                && self.worktree.is_none()
-                && self.menu.is_none()
-                && self.global_menu.is_none()
-                && self.machines.is_none()
-                && self.navigator.is_none()
-                && self.settings.is_none()
+                && matches!(
+                    super::overlay::OverlayPlan::from_app(self).topmost,
+                    None | Some(super::overlay::OverlayKind::Popup)
+                )
         };
         // A held key toggles once.
         if consumed && key.input.action == Action::Press {

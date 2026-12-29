@@ -23,6 +23,8 @@ fn committed_key(ch: char) -> input::TerminalKey {
 
 fn app_with_t1() -> App {
     let mut app = app();
+    app.view.link = hc_proto::watch::Link::Online;
+    app.view.rpc = hc_proto::watch::Link::Online;
     pending(&mut app);
     let mut t1 = term("t1");
     t1.created_ms = 1;
@@ -36,7 +38,8 @@ fn app_with_t1() -> App {
 async fn committed_text_goes_to_an_ephemeral_popup() {
     let mut app = app_with_t1();
     app.run_custom_command(&ephemeral("cat"));
-    app.on_popup_spawned("t9".into(), 9);
+    let id = app.popup_pending.as_ref().unwrap().action_id;
+    app.on_popup_spawned(id, "t9".into(), 9);
     let mut pop = term("t9");
     pop.created_ms = 9;
     let mut t1 = term("t1");
@@ -56,6 +59,8 @@ async fn committed_text_goes_to_an_ephemeral_popup() {
 #[tokio::test]
 async fn committed_text_goes_to_a_persistent_float() {
     let mut app = app();
+    app.view.link = hc_proto::watch::Link::Online;
+    app.view.rpc = hc_proto::watch::Link::Online;
     pending(&mut app);
     publish(&mut app, base_terms());
     app.focused = Some("t1".into());

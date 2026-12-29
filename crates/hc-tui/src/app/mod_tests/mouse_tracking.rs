@@ -8,6 +8,9 @@ use std::sync::Mutex;
 fn pending(app: &mut App) {
     app.open_attach = Arc::new(|_| Box::pin(std::future::pending()));
     app.pane = pane::Pane::new(app.pane_tx.clone(), app.open_attach.clone());
+    if app.operations.is_none() {
+        app.set_operations(Arc::new(|| Box::pin(std::future::pending())));
+    }
 }
 
 fn history_vt(lines: usize, tracking: bool) -> hc_vt::Vt {

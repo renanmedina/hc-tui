@@ -10,12 +10,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::Rgb;
 use crate::ffi;
-use crate::hooks::{Hooks, on_bell, on_clipboard_write, on_size, on_write_pty};
+use crate::hooks::{HookOwner, on_bell, on_clipboard_write, on_size, on_write_pty};
 use crate::key::{Key, Mods, VtKeyEvent};
 
 /// Cell size reported for XTWINOPS pixel queries. There is no real font;
 /// 10x20 is what the core wrapper reports.
 const CELL: (u32, u32) = (10, 20);
+
+/// Upper bound on reported cell pixel dimensions so `u32::from(u16::MAX) * px`
+/// always fits comfortably inside `u32` (and `i32`).
+pub const MAX_CELL_PX: u32 = 4096;
 
 /// Identity source for `Vt::id` — each construction takes a fresh value
 /// so a pane cache can tell "same VT, quiet" from "new VT, repaint"
@@ -58,7 +62,7 @@ pub struct Vt {
     pub(crate) render: ffi::RenderState,
     pub(crate) rows: ffi::RowIterator,
     pub(crate) cells: ffi::RowCells,
-    hooks: Box<Hooks>,
+    hooks: HookOwner,
     /// The overscan request currently in effect on the render state.
     pub(crate) overscan: u16,
     /// Content mutation counter — the reference's `content_seq`, used by
@@ -116,19 +120,13 @@ impl Vt {
             render,
             rows: row_iter,
             cells,
-            hooks: Box::new(Hooks {
-                replies: Vec::new(),
-                replies_overflowed: false,
-                cell: CELL,
-                bells: 0,
-                clipboard_writes: Vec::new(),
-            }),
+            hooks: HookOwner::new(CELL),
             overscan: 0,
             content_revision: 0,
             kitty_graphics: false,
             applied_cell: None,
         };
-        let ud: *const Hooks = &*vt.hooks;
+        let ud = vt.hooks.as_ptr();
         unsafe {
             let set = |opt, value: *const c_void| {
                 let rc = ffi::ghostty_terminal_set(raw, opt, value);
@@ -168,7 +166,7 @@ impl Vt {
                 ffi::OPT_KITTY_IMAGE_STORAGE_LIMIT,
                 (&raw const no_images).cast(),
             );
-            set(ffi::OPT_USERDATA, ud.cast());
+            set(ffi::OPT_USERDATA, ud);
             set(
                 ffi::OPT_WRITE_PTY,
                 on_write_pty as ffi::WritePtyFn as *const c_void,
@@ -251,18 +249,13 @@ impl Vt {
 
     /// Resize the grid; reports the existing cell geometry.
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), Error> {
+        let cell = self.hooks.cell();
         let rc = unsafe {
-            ffi::ghostty_terminal_resize(
-                self.raw,
-                cols.max(1),
-                rows.max(1),
-                self.hooks.cell.0,
-                self.hooks.cell.1,
-            )
+            ffi::ghostty_terminal_resize(self.raw, cols.max(1), rows.max(1), cell.0, cell.1)
         };
         (rc == ffi::SUCCESS)
             .then(|| {
-                self.applied_cell = Some(self.hooks.cell);
+                self.applied_cell = Some(cell);
                 self.content_revision = self.content_revision.saturating_add(1);
             })
             .ok_or(Error::Ghostty(rc))
@@ -453,13 +446,13 @@ impl Vt {
     /// With kitty graphics enabled the terminal's pixel geometry follows,
     /// so image placements scale by the same cell size.
     pub fn set_cell_px(&mut self, width: u32, height: u32) {
-        let cell = (width.max(1), height.max(1));
+        let cell = (width.clamp(1, MAX_CELL_PX), height.clamp(1, MAX_CELL_PX));
         // The resize below ends synchronized output and may emit an in-band
         // size report, so an unchanged pitch must not reach it.
-        if self.hooks.cell == cell {
+        if self.hooks.cell() == cell {
             return;
         }
-        self.hooks.cell = cell;
+        self.hooks.set_cell(cell);
         if self.kitty_graphics {
             // A failed resize keeps the old pixel geometry; placements then
             // scale by the old pitch until the next successful call.
@@ -469,31 +462,26 @@ impl Vt {
 
     /// Current pixel pitch, measured by the host or the VT fallback.
     pub fn cell_px(&self) -> (u32, u32) {
-        self.hooks.cell
+        self.hooks.cell()
     }
 
     /// BEL characters the terminal rang since the last drain — the
     /// ghostty `OPT_BELL` hook the reference uses for pane bells.
     pub fn take_bell_count(&mut self) -> u64 {
-        std::mem::take(&mut self.hooks.bells)
+        self.hooks.take_bells()
     }
 
     /// Text programs copied (OSC 52 to the standard clipboard) since the
     /// last drain, oldest first and already decoded.
     pub fn take_clipboard_writes(&mut self) -> Vec<Vec<u8>> {
-        std::mem::take(&mut self.hooks.clipboard_writes)
+        self.hooks.take_clipboard_writes()
     }
 
     /// Bytes the terminal generated for the pty side — query replies and
     /// mode reports, never user input. `ReplyOverflow` means replies
     /// were dropped and the buffer cleared.
     pub fn take_replies(&mut self) -> Result<Vec<u8>, Error> {
-        if self.hooks.replies_overflowed {
-            self.hooks.replies_overflowed = false;
-            self.hooks.replies.clear();
-            return Err(Error::ReplyOverflow);
-        }
-        Ok(std::mem::take(&mut self.hooks.replies))
+        self.hooks.take_replies()
     }
 }
 

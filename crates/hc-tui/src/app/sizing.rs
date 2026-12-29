@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::pane::{OpenIntent, Pane, SizeIntent};
 use super::*;
-use crate::operations::LocalLayoutEffect;
+use crate::operations::{ActionId, LocalLayoutEffect};
 
 /// A confirmed local layout mutation waiting for its target terminal to enter
 /// the inventory (or ready to apply on the next reconciliation pass).
@@ -47,7 +47,7 @@ pub(super) struct SizingState {
     local_geometry: bool,
     local_layout_geometry: bool,
     local_focus_epoch: u64,
-    submitted_epochs: BTreeMap<u64, u64>,
+    submitted_epochs: BTreeMap<ActionId, u64>,
     pub(super) pending_effect: Option<PendingLocalEffect>,
 }
 
@@ -120,12 +120,17 @@ impl SizingState {
         self.local_focus_switch = false;
     }
 
-    pub(super) fn record_submit(&mut self, seq: u64) {
-        self.submitted_epochs.insert(seq, self.local_focus_epoch);
+    pub(super) fn record_submit(&mut self, id: ActionId) {
+        self.submitted_epochs.insert(id, self.local_focus_epoch);
     }
 
-    pub(super) fn record_written(&mut self, seq: u64, core: String, mut effect: LocalLayoutEffect) {
-        let submitted = self.submitted_epochs.remove(&seq);
+    pub(super) fn record_written(
+        &mut self,
+        id: ActionId,
+        core: String,
+        mut effect: LocalLayoutEffect,
+    ) {
+        let submitted = self.submitted_epochs.remove(&id);
         if submitted.is_some_and(|epoch| epoch < self.local_focus_epoch) {
             // A newer intentional local selection already superseded this
             // operation's focus target; keep geometry/close effects only.
@@ -152,13 +157,14 @@ impl SizingState {
         }
     }
 
-    pub(super) fn complete_non_written(&mut self, seq: u64) {
-        self.submitted_epochs.remove(&seq);
+    pub(super) fn complete_non_written(&mut self, id: ActionId) {
+        self.submitted_epochs.remove(&id);
     }
 
-    pub(super) fn on_action_failed(&mut self, seq: u64) {
-        self.submitted_epochs.remove(&seq);
-        self.pending_effect = None;
+    pub(super) fn on_action_failed(&mut self, id: ActionId) {
+        // Only retire this failed action's submit epoch; never wipe an
+        // already-confirmed `pending_effect` from an earlier written layout.
+        self.submitted_epochs.remove(&id);
     }
 
     pub(super) fn on_worker_stopped(&mut self) {

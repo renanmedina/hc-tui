@@ -93,7 +93,8 @@ fn custom_workspace_app(label: &str) -> (App, String, String) {
 
 #[track_caller]
 fn open_workspace_rename(app: &mut App, ws_id: &str, expected_label: &str, expected_custom: bool) {
-    app.rename_workspace_for(ws_id);
+    let endpoint = app.projection.active_endpoint_id.clone();
+    app.rename_workspace_for(&endpoint, ws_id);
     let dialog = app.dialog.as_ref().expect("rename dialog should open");
     let Target::Workspace { proposal, .. } = &dialog.target else {
         panic!("expected workspace rename dialog target");
@@ -261,4 +262,81 @@ async fn empty_and_whitespace_submits_close_without_renaming_or_resetting() {
         assert_eq!(app.projection.snapshot.workspaces[0].label, "acme-shop");
         assert_eq!(app.projection.snapshot.workspaces[0].custom_label, custom);
     }
+}
+
+#[tokio::test]
+async fn rename_workspace_and_layout_edit_scope_to_endpoint_when_workspace_ids_collide() {
+    let mut local_t = crate::sidebar::fixture::term("t1");
+    local_t.pid = Some(1);
+    local_t.cwd = "/local/work".into();
+    local_t.labels.insert("herdr.space".into(), "work".into());
+    local_t.labels.insert("herdr.tab".into(), "main".into());
+
+    let mut remote_t = crate::sidebar::fixture::term("box/r1");
+    remote_t.pid = Some(2);
+    remote_t.cwd = "/remote/work".into();
+    remote_t.labels.insert("herdr.space".into(), "work".into());
+    remote_t.labels.insert("herdr.tab".into(), "main".into());
+
+    let mut app = app_with_terms(vec![local_t, remote_t]);
+    pending(&mut app);
+    app.view.machines = Some(vec![crate::sidebar::fixture::machine("box", "connected")]);
+    app.focused = Some("t1".into());
+    app.refresh_projection();
+
+    let local_ws = app
+        .endpoint_snapshot(&ClientEndpointId::Local)
+        .unwrap()
+        .workspaces[0]
+        .workspace_id
+        .clone();
+    let remote_ws = app
+        .endpoint_snapshot(&ClientEndpointId::Remote("box".into()))
+        .unwrap()
+        .workspaces[0]
+        .workspace_id
+        .clone();
+    assert_eq!(
+        local_ws, remote_ws,
+        "fixture must exercise colliding workspace ids across endpoints"
+    );
+
+    // Local is active, yet renaming the remote workspace from the sidebar menu
+    // must scope both its adoption key and machine to `box` (never Local).
+    app.rename_workspace_for(&ClientEndpointId::Remote("box".into()), &remote_ws);
+    let dialog = app.dialog.as_ref().expect("remote workspace rename dialog");
+    let Target::Workspace { key, proposal } = &dialog.target else {
+        panic!("expected workspace rename target");
+    };
+    assert_eq!(
+        proposal.machine.as_deref(),
+        Some("box"),
+        "remote rename must target remote machine"
+    );
+    let expected_remote_key = crate::project::layout_key(Some("box"), &remote_ws);
+    assert_eq!(
+        key, &expected_remote_key,
+        "remote rename key must be machine-scoped"
+    );
+    assert_ne!(
+        key,
+        &crate::project::layout_key(None, &local_ws),
+        "remote rename must never target Local's adoption key"
+    );
+
+    // Switching focus to `box/r1` makes `Remote("box")` the active endpoint:
+    // `layout_edit_on` must scope its machine key to `box` instead of picking Local.
+    app.dialog = None;
+    app.focused = Some("box/r1".into());
+    app.refresh_projection();
+    let tab_id = app.projection.snapshot.focused_tab_id.clone().unwrap();
+    let edit = app
+        .layout_edit_on(
+            &remote_ws,
+            &tab_id,
+            crate::operations::Change::Focus("box/r1".into()),
+        )
+        .expect("active remote layout edit");
+    assert_eq!(edit.space, expected_remote_key);
+    assert_eq!(edit.tab, crate::project::layout_key(Some("box"), &tab_id));
 }

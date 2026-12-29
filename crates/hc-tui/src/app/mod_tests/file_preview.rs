@@ -948,6 +948,22 @@ fn remote_shell_scripts_expand_tilde_without_doubling_home() {
         String::from_utf8_lossy(&ed_out.stdout),
         txt_path.to_str().unwrap()
     );
+
+    // 5. `$EDITOR` with glob metacharacters must not expand against cwd files.
+    std::fs::write(cwd.join("trap.o"), b"x").unwrap();
+    let glob_out = Command::new("sh")
+        .args(["-c", EDITOR_SCRIPT, "sh", "~/.shots/note.txt", "", cwd_str])
+        .current_dir(cwd.path())
+        .env("HOME", home_str)
+        .env("VISUAL", "")
+        .env("EDITOR", "printf [%s] *.o")
+        .output()
+        .expect("run EDITOR_SCRIPT with glob");
+    assert!(glob_out.status.success(), "{glob_out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&glob_out.stdout),
+        format!("[*.o][{}]", txt_path.to_str().unwrap())
+    );
 }
 
 #[tokio::test]

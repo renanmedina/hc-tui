@@ -57,6 +57,16 @@ impl From<FormatError> for Error {
     }
 }
 
+impl Error {
+    pub(crate) fn clone_for_fanout(&self) -> Self {
+        match self {
+            Error::Io(e) => Error::Io(std::io::Error::new(e.kind(), e.to_string())),
+            Error::Truncated(what) => Error::Truncated(what),
+            Error::Format(e) => Error::Format(e.clone()),
+        }
+    }
+}
+
 /// Buffered reader for both wire modes. Read ahead bytes stay buffered until
 /// a matching `read_*` call consumes them, so a framed hello reply and the
 /// first frame can share one packet.

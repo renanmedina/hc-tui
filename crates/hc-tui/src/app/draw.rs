@@ -228,15 +228,8 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame, now: Instant) {
         shape: CursorShape::Default,
         blinking: true,
     };
-    let hide_cursor = app.help
-        || app.file_preview.is_some()
-        || app.dialog.is_some()
-        || app.worktree.is_some()
-        || app.menu.is_some()
-        || app.global_menu.is_some()
-        || app.machines.is_some()
-        || app.navigator.is_some()
-        || app.settings.is_some()
+    let overlay_plan = super::overlay::OverlayPlan::from_app(app);
+    let hide_cursor = overlay_plan.hides_pane_cursor
         || app.mode == Mode::Copy
         || (app.mode == Mode::Navigate && app.area.0 <= app.shell.mobile_width_threshold);
     let scrollbars = app.shell.pane_scrollbars;
@@ -442,14 +435,7 @@ pub fn draw(app: &mut App, frame: &mut ratatui::Frame, now: Instant) {
     let mobile_switcher = !layout.mobile_header.is_empty()
         && app.mode == Mode::Navigate
         && !app.mobile_switcher_suspended;
-    let fullscreen_modal = app.help
-        || app.file_preview.is_some()
-        || app.dialog.is_some()
-        || app.worktree.is_some()
-        || app.navigator.is_some()
-        || app.settings.is_some()
-        || app.update_modal.is_some()
-        || app.machines.is_some()
+    let fullscreen_modal = overlay_plan.covers_pane_hyperlinks
         || mobile_switcher
         || super::notices::machine_placeholder_shows(app);
     if fullscreen_modal {
